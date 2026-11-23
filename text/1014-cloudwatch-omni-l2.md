@@ -2011,6 +2011,15 @@ it for a later proposal.
 
 #### Validation
 
+Checks that apply to the template rather than to an L2 API are proposed for
+[cloudformation-validate](https://github.com/aws-cloudformation/cloudformation-validate) in
+[aws-cloudformation/cloudformation-validate#523](https://github.com/aws-cloudformation/cloudformation-validate/issues/523), so that
+templates built from L1s, escape hatches or `CfnInclude` get them too. The issue proposes seven Error-severity rules for checks the
+resource schemas can't express: alert durations that aren't a multiple of the evaluation interval, a domain that lists Identity Center
+without an instance, access grant principal and permission combinations the service rejects, a dashboard body without a top-level
+`panels` array, and more than one domain, space or dataset integration in a template. Single-property constraints are added to the
+resource schemas instead.
+
 The constructs check at synthesis only what the resource schemas can't express. CloudFormation validates lengths, patterns and allowed
 values against the schema before deployment starts, and the service checks the rest when it creates or updates a resource. The checks are:
 
