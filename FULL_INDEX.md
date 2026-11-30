@@ -226,4 +226,5 @@
 [1001](https://github.com/aws/aws-cdk-rfcs/issues/1001)|[CloudWatch View L2 Construct](https://github.com/aws/aws-cdk-rfcs/issues/1001)||❓unknown
 [1005](https://github.com/aws/aws-cdk-rfcs/issues/1005)|[A lightweight plugin system for jsii language targets](https://github.com/aws/aws-cdk-rfcs/issues/1005)||💡 proposed
 [1014](https://github.com/aws/aws-cdk-rfcs/issues/1014)|[CloudWatch Omni L2 Constructs](https://github.com/aws/aws-cdk-rfcs/issues/1014)||💡 proposed
+[1018](https://github.com/aws/aws-cdk-rfcs/issues/1018)|[OAuth and IAM authentication for self-managed Kafka event sources](https://github.com/aws/aws-cdk-rfcs/issues/1018)||💡 proposed
 <!--END_TABLE-->
