@@ -227,4 +227,5 @@
 [1005](https://github.com/aws/aws-cdk-rfcs/issues/1005)|[A lightweight plugin system for jsii language targets](https://github.com/aws/aws-cdk-rfcs/issues/1005)||💡 proposed
 [1014](https://github.com/aws/aws-cdk-rfcs/issues/1014)|[CloudWatch Omni L2 Constructs](https://github.com/aws/aws-cdk-rfcs/issues/1014)||💡 proposed
 [1018](https://github.com/aws/aws-cdk-rfcs/issues/1018)|[OAuth and IAM authentication for self-managed Kafka event sources](https://github.com/aws/aws-cdk-rfcs/issues/1018)||💡 proposed
+[1022](https://github.com/aws/aws-cdk-rfcs/issues/1022)|[Amazon Connect flow builder: typed constructs for contact flow and flow module content](https://github.com/aws/aws-cdk-rfcs/issues/1022)||❓unknown
 <!--END_TABLE-->
