@@ -2,7 +2,7 @@
 
 - **Original Author(s)**: @ainafee-amzn
 - **Tracking Issue**: #1018
-- **API Bar Raiser**: @TBD
+- **API Bar Raiser**: @gudipati
 
 Lambda event source mappings for self-managed Apache Kafka can now authenticate with OAuth 2.0 (SASL/OAUTHBEARER),
 with IAM, and with IAM-issued OAuth tokens. They can also authenticate to a Confluent schema registry with OAuth.
@@ -214,7 +214,7 @@ signed-off by the API bar raiser (the `status/api-approved` label was applied to
 RFC pull request):
 
 ```
-[ ] Signed-off by API Bar Raiser @xxxxx
+[ ] Signed-off by API Bar Raiser @gudipati
 ```
 
 ## Public FAQ
@@ -554,10 +554,6 @@ maintainer sign-off.
 - **Lambda's published `URI` pattern.** The Lambda and CloudFormation references give the `URI` pattern as
   `[a-zA-Z0-9-\/*:_+=.@-]*`, which has no space. Space-separated scopes are supported (the `integ.kafka-oauth` test
   deploys `kafka:read kafka:write`), so the published pattern should be updated to match.
-
-## Open questions for reviewers
-
-1. **API Bar Raiser.** TBD, to be assigned by the CDK team.
 
 ## Appendix
 
