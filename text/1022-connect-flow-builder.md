@@ -4,7 +4,7 @@
 * **Tracking Issue**: #1022
 * **API Bar Raiser**: TBD
 
-Amazon Connect contact flows and flow modules are defined by a JSON document in the Amazon Connect flow
+Amazon Connect Customer contact flows and flow modules are defined by a JSON document in the Connect Customer flow
 language, which CDK users today must hand-write or export from the flow designer and pass to `CfnContactFlow` /
 `CfnContactFlowModule` as an opaque string. This RFC proposes `@aws-cdk/aws-connect-flow-builder-alpha`, a
 library that builds that document from typed, composable action constructs.
@@ -16,11 +16,11 @@ library that builds that document from typed, composable action constructs.
 *The sections below are the core of the module README. The README's remaining sections, one per use case, follow
 the same patterns.*
 
-#### Amazon Connect Flow Builder Construct Library
+#### Amazon Connect Customer Flow Builder Construct Library
 
-This library builds the content of Amazon Connect [contact flows and flow
+This library builds the content of Amazon Connect Customer [contact flows and flow
 modules](https://docs.aws.amazon.com/connect/latest/adminguide/connect-contact-flows.html). A flow's behaviour
-is described by a document in the Amazon Connect
+is described by a document in the Connect Customer
 [flow language](https://docs.aws.amazon.com/connect/latest/devguide/flow-language-actions.html). You build that
 document out of action constructs, and pass the result to the `content` of a `CfnContactFlow` or
 `CfnContactFlowModule` from `aws-cdk-lib/aws-connect`.
@@ -77,7 +77,7 @@ new connect.CfnContactFlowModule(this, 'AuthModule', {
 });
 ```
 
-Amazon Connect requires a module's content to declare the interface it presents to the flows that invoke it,
+Connect Customer requires a module's content to declare the interface it presents to the flows that invoke it,
 and rejects that declaration in a contact flow. `forModule` adds it for you: a module built this way exposes
 the two branches the flow designer gives a module by default, `Success` and `Error`, and takes no inputs.
 Declaring custom inputs, outputs and branches is not supported
@@ -103,7 +103,7 @@ const message = new connectflows.MessageParticipant(this, 'Message', {
 message.next(end);
 ```
 
-An action's identifier is its name in the flow language and in Amazon Connect's flow logs. By default a unique
+An action's identifier is its name in the flow language and in Connect Customer's flow logs. By default a unique
 identifier is generated from the construct path. To keep a name of your own, for example one carried over from a
 flow built in the flow designer, set `identifier`:
 
@@ -130,7 +130,7 @@ greeting.next(end);
 greeting.addErrorTransition(connectflows.ActionErrorType.NO_MATCHING_ERROR, apology);
 ```
 
-Amazon Connect requires some actions to route particular errors, and rejects the whole flow if one is missing. For
+Connect Customer requires some actions to route particular errors, and rejects the whole flow if one is missing. For
 example, a `GetParticipantInput` that branches on input must route `NO_MATCHING_ERROR`, `NO_MATCHING_CONDITION`
 and `INPUT_TIME_LIMIT_EXCEEDED`. A required error you don't route yourself goes to `next`, as it does in the flow
 designer, so a simple flow needs no error handling to deploy.
@@ -139,7 +139,7 @@ designer, so a simple flow needs no error handling to deploy.
 
 Most action parameters take a `ParameterValue`, the equivalent of the flow designer's *Set manually* and *Set
 dynamically* options. `fromString` and `fromNumber` build literal values, and `fromJsonPath` builds a reference
-that Amazon Connect resolves while the contact is in the flow:
+that Connect Customer resolves while the contact is in the flow:
 
 ```ts
 declare const end: connectflows.DisconnectParticipant;
@@ -156,9 +156,9 @@ A reference can point at anything the flow language exposes: `$.Attributes.<name
 references, as the greeting above does.
 
 `fromJsonPath` throws if the path doesn't start with `$.`. Without that check, the value would be sent as literal
-text, which Amazon Connect accepts, and the flow would deploy cleanly but read the wrong value at runtime.
+text, which Connect Customer accepts, and the flow would deploy cleanly but read the wrong value at runtime.
 
-Parameters that Amazon Connect requires to be fixed take a plain `string`, `number` or enum instead of
+Parameters that Connect Customer requires to be fixed take a plain `string`, `number` or enum instead of
 a `ParameterValue`, so passing a reference there is a compile error.
 
 Time limits, delays and timeouts take a `DurationValue` the same way: a fixed
@@ -175,7 +175,7 @@ const details = new connectflows.ShowView(this, 'TakeDetails', {
 details.next(end);
 ```
 
-Amazon Connect accepts a reference for some of these parameters and rejects it
+Connect Customer accepts a reference for some of these parameters and rejects it
 for others, at deployment.
 
 #### Branching
@@ -214,7 +214,7 @@ check.when(connectflows.Condition.and(
 check.next(end);
 ```
 
-Amazon Connect supports combined conditions only on instances where enhanced
+Connect Customer supports combined conditions only on instances where enhanced
 compare conditions are enabled, and rejects the flow at deployment elsewhere.
 Each `and` or `or` takes between 2 and 10 conditions, which cannot themselves be
 combined, and a `Compare` takes up to 10 of them. A `Compare` uses either simple
@@ -249,9 +249,9 @@ with the same names in camelCase.
 
 #### What this library checks
 
-Amazon Connect validates a flow when it is created, and it is the authority on what a valid flow is. This library
+Connect Customer validates a flow when it is created, and it is the authority on what a valid flow is. This library
 doesn't re-check the values you pass. A duration outside the service's range, percentages that add up to more than
-100, or two properties the service doesn't accept together all reach Amazon Connect and are rejected at deployment.
+100, or two properties the service doesn't accept together all reach Connect Customer and are rejected at deployment.
 
 The library checks only the mistakes the service can't see, because a flow containing them still renders as a valid
 document:
@@ -261,12 +261,12 @@ document:
 - an action with a missing transition: a `Loop` with only one of its two branches, a `Compare` with no
   conditions, or an action with no `next`;
 - a JSONPath reference that doesn't start with `$.`.
-- a combined condition in a shape Amazon Connect rejects, such as a mix of simple and combined conditions,
+- a combined condition in a shape Connect Customer rejects, such as a mix of simple and combined conditions,
   because which form is sent is decided by this library rather than by you.
 
 #### Limits
 
-Amazon Connect limits a flow to 250 actions and its content to 524,288 characters, and rejects a flow that exceeds
+Connect Customer limits a flow to 250 actions and its content to 524,288 characters, and rejects a flow that exceeds
 either. Splitting logic into flow modules is the usual way to stay under the limits.
 
 ---
@@ -283,24 +283,24 @@ RFC pull request):
 
 ### What are we launching today?
 
-A new experimental module, `@aws-cdk/aws-connect-flow-builder-alpha`, that builds the content of Amazon Connect
-contact flows and flow modules from typed constructs. It covers the 82 actions of the Amazon Connect
+A new experimental module, `@aws-cdk/aws-connect-flow-builder-alpha`, that builds the content of Connect Customer
+contact flows and flow modules from typed constructs. It covers the 82 actions of the Connect Customer
 [flow language](https://docs.aws.amazon.com/connect/latest/devguide/flow-language-actions.html), and its output is
 the `content` string of the existing `CfnContactFlow` and `CfnContactFlowModule` resources. It adds no new
 CloudFormation resources and changes no existing module.
 
 ### Why should I use this feature?
 
-Use it if you define Amazon Connect contact flows or flow modules with the CDK and today maintain them as flow
+Use it if you define Connect Customer contact flows or flow modules with the CDK and today maintain them as flow
 language JSON, hand-written or exported from the flow designer. With this module:
 
 - **You write actions, not JSON.** Each action is a construct with typed properties and documentation in your
   editor. Identifiers, `NextAction` references and the `Actions` array are generated, so a renamed or deleted
   action can't leave a dangling reference.
-- **Required error branches are handled.** Amazon Connect rejects a flow in which an action leaves a required
+- **Required error branches are handled.** Connect Customer rejects a flow in which an action leaves a required
   error unrouted. The module routes any you leave out to the action's default transition, as the flow designer
   does.
-- **Some mistakes fail at synthesis, not deployment.** Amazon Connect reports a rejected flow through
+- **Some mistakes fail at synthesis, not deployment.** Connect Customer reports a rejected flow through
   CloudFormation with an empty error message. The module catches the mistakes that produce a valid document but
   the wrong flow: a missing required branch, a builder call that overwrites an earlier one, and a JSONPath
   reference without `$.`.
@@ -315,13 +315,13 @@ one flow at a time.
 
 ### Why are we doing this?
 
-CDK users who define Amazon Connect today get no help with the part of the configuration that changes most: the
+CDK users who define Connect Customer today get no help with the part of the configuration that changes most: the
 flows. `CfnContactFlow.content` is an opaque string, so the choice is between hand-writing flow language JSON and
 exporting it from the flow designer and checking in the export. Either way:
 
 - References between actions are bare identifier strings, so renaming or removing an action breaks the flow
   silently until deployment.
-- Amazon Connect enforces per-action rules that are hard to find, such as which error branches an action must
+- Connect Customer enforces per-action rules that are hard to find, such as which error branches an action must
   route. A flow that breaks one is rejected with `InvalidContactFlowException`, and through CloudFormation that
   exception arrives with an empty message. The reason is only visible in the API response body.
 - Exported JSON is hard to review and can't be parameterized per stage without string templating.
@@ -335,7 +335,7 @@ for a typed builder, in the same way `iam.PolicyDocument` builds IAM policy docu
 - **Tracking the service.** The flow language gains actions and parameters without a CDK release. Until the
   module catches up, users can't express new features with it. The escape hatch is the one users have today:
   hand-written content passed straight to the L1.
-- **Gated features.** Some actions and parameters are only available on instances where Amazon Connect has
+- **Gated features.** Some actions and parameters are only available on instances where Connect Customer has
   enabled them, for example combined `Compare` conditions. The module can't know an instance's features at
   synthesis, so on other instances these fail at deployment, as hand-written JSON would.
 - **The status quo works.** Users can keep exporting flows from the flow designer. The module doesn't replace the
@@ -352,14 +352,14 @@ for a typed builder, in the same way `iam.PolicyDocument` builds IAM policy docu
   action, collects each reachable action once, and serializes the flow language document. `render(scope)` returns
   it as a string token resolved at synthesis, so transitions added later are included. Module content also gets
   the `Settings` block a module requires.
-- **Required errors.** Each action declares the errors Amazon Connect requires it to route. Any the user doesn't
+- **Required errors.** Each action declares the errors Connect Customer requires it to route. Any the user doesn't
   route are rendered pointing at `next`.
 - **Values.** `ParameterValue` is a literal or a JSONPath reference, and `DurationValue` a `Duration` or a
   JSONPath reference. Other parameters the service requires to be literal take plain types.
 - **jsii-friendly API.** Mutually exclusive options are factory classes, parameters that are only valid together
   are grouped in one struct, and there are no union types.
 - **Minimal validation.** The module checks only what the service can't see (see *What this library checks*).
-  Ranges, formats and combinations are left to Amazon Connect, which is the authority and changes over time.
+  Ranges, formats and combinations are left to Connect Customer, which is the authority and changes over time.
 
 **Naming.** Classes use the flow language's action type names verbatim, for example `SendSMS` and
 `TransferParticipantToThirdParty`, so that users can match a construct to the flow language reference and to
@@ -376,7 +376,7 @@ conditions.
 Parameters such as `InvokeLambdaFunction.lambdaFunction`, `TransferToFlow.contactFlow`,
 `InvokeFlowModule.flowModule`, `CheckHoursOfOperation.hoursOfOperation` and the `promptId` of message actions
 name another resource. The CDK guidelines prefer construct references (`lambda.IFunctionRef`) for these, but
-Amazon Connect also accepts each of them as a reference resolved at contact time, for example a flow ARN held in a
+Connect Customer also accepts each of them as a reference resolved at contact time, for example a flow ARN held in a
 contact attribute. A construct reference can't express that, so these take a `ParameterValue`. A resource defined
 in the same app is passed by its ARN:
 
@@ -393,7 +393,7 @@ lookup.next(end);
 
 Typed factories such as `ParameterValue.fromFunction(fn)` can be added later without breaking this API.
 
-A Lambda function must also be associated with the Amazon Connect instance before a flow can invoke it. That is
+A Lambda function must also be associated with the Connect Customer instance before a flow can invoke it. That is
 a separate resource (`CfnIntegrationAssociation`), which this module does not create.
 
 ### Is this a breaking change?
@@ -422,7 +422,7 @@ No. This is a new module and changes no existing API.
 - Users still configure the L1 resource (instance, name, type, tags) themselves.
 - The module lags the service. New actions and parameters need a CDK release.
 - Feature-gated actions and parameters fail at deployment on instances without the feature.
-- Every time limit, delay and timeout accepts a reference, including those where Amazon Connect requires a fixed
+- Every time limit, delay and timeout accepts a reference, including those where Connect Customer requires a fixed
   value. Passing one there fails at deployment rather than at compile time, which keeps the API uniform and
   leaves the service as the authority.
 
@@ -473,7 +473,7 @@ argument, and can't check that module content is applied to a module.
 
 ### B. What is checked at synthesis
 
-Every check the module makes, by error code. Anything not listed is left to Amazon Connect.
+Every check the module makes, by error code. Anything not listed is left to Connect Customer.
 
 | Category | Checks |
 | --- | --- |
@@ -484,4 +484,4 @@ Every check the module makes, by error code. Anything not listed is left to Amaz
 
 The last row is the one place the module checks a service rule directly. Whether a condition names its own
 subject, and whether `comparisonValue` is sent, are decided by this API rather than by the user's JSON, so the
-module checks that the combination it renders is one Amazon Connect accepts.
+module checks that the combination it renders is one Connect Customer accepts.
