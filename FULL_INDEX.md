@@ -228,4 +228,5 @@
 [1014](https://github.com/aws/aws-cdk-rfcs/issues/1014)|[CloudWatch Omni L2 Constructs](https://github.com/aws/aws-cdk-rfcs/issues/1014)||💡 proposed
 [1018](https://github.com/aws/aws-cdk-rfcs/issues/1018)|[OAuth and IAM authentication for self-managed Kafka event sources](https://github.com/aws/aws-cdk-rfcs/issues/1018)||💡 proposed
 [1022](https://github.com/aws/aws-cdk-rfcs/issues/1022)|[Amazon Connect flow builder: typed constructs for contact flow and flow module content](https://github.com/aws/aws-cdk-rfcs/issues/1022)||❓unknown
+[1026](https://github.com/aws/aws-cdk-rfcs/issues/1026)|[Connect Customer - L2 Constructs](https://github.com/aws/aws-cdk-rfcs/issues/1026)||💡 proposed
 <!--END_TABLE-->
