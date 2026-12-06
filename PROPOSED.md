@@ -46,5 +46,6 @@
 [1005](https://github.com/aws/aws-cdk-rfcs/issues/1005)|[A lightweight plugin system for jsii language targets](https://github.com/aws/aws-cdk-rfcs/issues/1005)||💡 proposed
 [1014](https://github.com/aws/aws-cdk-rfcs/issues/1014)|[CloudWatch Omni L2 Constructs](https://github.com/aws/aws-cdk-rfcs/issues/1014)||💡 proposed
 [1018](https://github.com/aws/aws-cdk-rfcs/issues/1018)|[OAuth and IAM authentication for self-managed Kafka event sources](https://github.com/aws/aws-cdk-rfcs/issues/1018)||💡 proposed
+[1026](https://github.com/aws/aws-cdk-rfcs/issues/1026)|[Connect Customer - L2 Constructs](https://github.com/aws/aws-cdk-rfcs/issues/1026)||💡 proposed
 [949](https://github.com/aws/aws-cdk-rfcs/issues/949)|[CDK Debootstrap Command](https://github.com/aws/aws-cdk-rfcs/issues/949)||✍️ review
 <!--END_TABLE-->
