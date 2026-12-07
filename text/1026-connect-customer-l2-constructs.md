@@ -7,21 +7,25 @@
 Connect Customer has 39 CloudFormation resource types and no L2 constructs. Customers build contact
 centres from L1s: instance-scoped IAM ARNs assembled by hand, raw property bags with no defaults or
 validation, and no typed path between an instance and the resources that hang off it. This RFC
-proposes `@aws-cdk/aws-connect-alpha`, L2 constructs for the `AWS::Connect` namespace, covering the
-37 resource types that have a generated L1 today.
+proposes `@aws-cdk/aws-connect-alpha`, L2 constructs for all 39 resource types in the `AWS::Connect`
+namespace.
 
 **On the name.** Amazon Connect Customer is the current name for the product previously called Amazon
 Connect; "Amazon Connect" now refers to a set of agentic AI solutions for different business
 functions, of which Connect Customer is the contact centre one. The CloudFormation namespace is
 unchanged and is still `AWS::Connect`, so the module is `aws-connect-alpha`: CDK module names follow
 the CloudFormation namespace rather than the product name, which is what keeps them stable across
-rebranding. This RFC uses "Connect Customer" for the product and `AWS::Connect` for the namespace, and
-they are not expected to converge.
+rebranding. This RFC uses "Connect Customer" for the product and `AWS::Connect` for the namespace,
+and they are not expected to converge.
 
 Three sibling modules are proposed separately, so that each can be reviewed and released on its own:
 Connect Customer Cases, Customer Profiles, and the `AWS::Wisdom` namespace behind AI agents for
 real-time assistance, the feature previously branded Amazon Q in Connect. Contact flow *content* is
 [RFC 1022](https://github.com/aws/aws-cdk-rfcs/pull/1025), already under review.
+
+Every count, property name and type in this document was read from the generated L1s in
+**`aws-cdk-lib` 2.278.0**, published 2026-11-20. Appendix A records what the prototype was built
+against, which is an older commit.
 
 ## Working Backwards
 
@@ -45,7 +49,7 @@ const instance = new connect.Instance(this, 'ContactCenter', {
 });
 ```
 
-`inboundCalls` and `outboundCalls` default to `true`. The other eleven entries of the required
+`inboundCalls` and `outboundCalls` default to `true`. The other twelve entries of the required
 `Attributes` property are named, optional props rather than a map, so each carries its own type and
 documentation.
 
@@ -71,6 +75,7 @@ const supportQueue = new connect.Queue(this, 'SupportQueue', {
 const routingProfile = new connect.RoutingProfile(this, 'SupportRouting', {
   instance,
   routingProfileName: 'Support Agents',
+  description: 'Agents handling general support contacts',
   defaultOutboundQueue: supportQueue,
   mediaConcurrencies: [
     { channel: connect.Channel.VOICE, concurrency: 1 },
@@ -79,8 +84,12 @@ const routingProfile = new connect.RoutingProfile(this, 'SupportRouting', {
 });
 ```
 
-The queues a routing profile draws from are added with a mixin rather than a constructor prop,
-because the collection is additive — see [Mixins](#mixins).
+`description` is passed because `AWS::Connect::RoutingProfile` requires it. The L2 keeps it required
+rather than inventing a default, since a routing profile's description is operator-facing text no
+default can be right about.
+
+The queues a routing profile draws from are added with a mixin rather than a constructor prop — see
+[Mixins](#mixins).
 
 #### Contact flows
 
@@ -116,10 +125,9 @@ const imported = new connect.ContactFlow(this, 'ImportedFlow', {
 
 ```ts
 const phoneNumber = new connect.PhoneNumber(this, 'MainLine', {
-  instance,
+  target: instance,
   type: connect.PhoneNumberType.TOLL_FREE,
   countryCode: 'US',
-  contactFlow: mainFlow,
 });
 
 const agentProfile = new connect.SecurityProfile(this, 'AgentSecurity', {
@@ -136,8 +144,17 @@ new connect.User(this, 'Agent', {
 });
 ```
 
+`PhoneNumber` takes a `target`, not a contact flow. `AWS::Connect::PhoneNumber` has seven properties
+and none of them attaches a flow: `TargetArn` points at an instance **or** a traffic distribution
+group, and associating a number with a flow is the `AssociatePhoneNumberContactFlow` API, with no
+CloudFormation equivalent. Open issue 10 covers whether this module should ship a custom resource for
+it. `target` is typed to accept either target kind.
+
+`PhoneNumber` is annotated `@stateful` with a `removalPolicy` prop: destroying the stack releases the
+claimed number, and reclaiming the same number afterwards is not guaranteed.
+
 A security profile's permissions are added with the `SecurityProfilePermissions` mixin rather than a
-constructor prop, because the collection is additive — see [Mixins](#mixins).
+constructor prop — see [Mixins](#mixins).
 
 `Permission`, `Channel` and `IntegrationType` are enum-like classes rather than enums, so an
 unrecognized value does not need a CDK release *[awslint:no-unrecognized-enums]*:
@@ -149,12 +166,13 @@ connect.Permission.of('Queues.View');
 `Permission` is the one that makes this load-bearing. Connect Customer documents **264** security
 profile permissions: two bare strings, `BasicAgentAccess` and `OutboundCallAccess`, plus 262 of the
 form `Resource.Action` over 104 resources and 39 actions — `Queues.View`, `HoursOfOperation.Edit`,
-`AccessMetrics.RealTimeMetrics`, `QConnectAIAgents.Create`. How to express that set is open issue 9.
+`AccessMetrics.RealTimeMetrics`, `QConnectAIAgents.Create`. The class ships static members for the
+commonly used subset and validates the shape in `of()`; open issue 9 settles how many.
 
 #### Associating other services with the instance
 
-`AWS::Connect::IntegrationAssociation` is how Cases, Wisdom assistants, Lex bots, Lambda functions and
-data lakes attach to an instance. It is an `AWS::Connect` resource, so it lives here:
+`AWS::Connect::IntegrationAssociation` is how Cases, Wisdom assistants, Lex bots, Lambda functions
+and data lakes attach to an instance. It is an `AWS::Connect` resource, so it lives here:
 
 ```ts
 declare const casesDomainArn: string;
@@ -170,9 +188,9 @@ deliberate: it keeps this module unaware of the sibling modules, so none of them
 or reviewed before this one. A typed layer is open issue 4.
 
 Cases is the clearest case for the L2. The `AWS::Cases::Domain` documentation states that creating a
-domain "will not associate your Connect instance to Cases domain. Instead, use the Connect
-`CreateIntegrationAssociation` API" — CloudFormation offers no declarative path from the Cases side at
-all. This construct is that path.
+domain "will not associate your connect instance to Cases domain. Instead, use the Connect Customer
+`CreateIntegrationAssociation` API" — CloudFormation offers no declarative path from the Cases side
+at all. This construct is that path.
 
 #### Grants
 
@@ -180,13 +198,27 @@ all. This construct is that path.
 declare const processor: lambda.IFunction;
 
 supportQueue.grants.read(processor);
-instance.grants.startOutboundContact(processor);
+instance.grants.startOutboundVoiceContact(processor);
 instance.grants.manageContactAttributes(processor);
 ```
 
 Grants are Facade classes exposed as a readonly property rather than methods on the resource
 interface *[awslint:no-grants]*, which is what lets the same grant work against an L1 `CfnInstance`
 as against the L2. Each method names a customer intent, not a wildcard: there is no `grants.all()`.
+Each one also names a single API rather than a channel-ambiguous verb, because starting a contact is
+three separate actions:
+
+| Method | IAM actions | Resource |
+| --- | --- | --- |
+| `InstanceGrants.startOutboundVoiceContact` | `connect:StartOutboundVoiceContact` | the instance ARN and `<instanceArn>/contact/*` |
+| `InstanceGrants.startOutboundChatContact` | `connect:StartChatContact` | same |
+| `InstanceGrants.startOutboundEmailContact` | `connect:StartOutboundEmailContact` | same |
+| `InstanceGrants.manageContactAttributes` | `connect:UpdateContactAttributes`, `connect:GetContactAttributes` | `<instanceArn>/contact/*` |
+| `InstanceGrants.describe` | `connect:DescribeInstance`, `connect:ListInstanceAttributes` | the instance ARN |
+| `QueueGrants.read` | `connect:DescribeQueue`, `connect:ListQueues` | the queue ARN |
+
+The full method-to-action table for every construct is part of the implementation PR, not this RFC;
+the shape above is what the API Bar Raiser is signing off.
 
 #### Metrics
 
@@ -207,13 +239,19 @@ const existingInstance = connect.Instance.fromInstanceArn(
   this, 'Existing', 'arn:aws:connect:us-east-1:123456789012:instance/abc-123',
 );
 
-const existingQueue = connect.Queue.fromQueueArn(
-  this, 'ExistingQueue',
-  'arn:aws:connect:us-east-1:123456789012:instance/abc-123/queue/def-456',
-);
+const existingQueue = connect.Queue.fromQueueAttributes(this, 'ExistingQueue', {
+  queueArn: 'arn:aws:connect:us-east-1:123456789012:instance/abc-123/queue/def-456',
+  queueName: 'General Support',
+});
 
-existingQueue.grants.read(processor);
+existingQueue.metrics.contactsInQueue();
 ```
+
+A queue takes `fromQueueAttributes` with both the ARN and the name, because Connect Customer's queue
+metrics are dimensioned on `InstanceId`, `MetricGroup` and **`QueueName`** — never the ARN. The ARN's
+last segment is the queue *id*, so the name cannot be derived from it. `fromQueueArn` also exists and
+returns a queue whose `grants` work and whose `metrics` throw at synthesis with a message naming
+`fromQueueAttributes`, rather than emitting an alarm wired to a dimension that will never report.
 
 ## Mixins
 
@@ -221,11 +259,33 @@ Connect Customer provides mixins that can be applied to L1 and L2 constructs to 
 functionality. A mixin is applied with `.with()`, composes with other mixins, and can be applied more
 than once.
 
-Every mixin in this module exists for the same reason: it owns an **additive** collection.
-`CfnPropsMixin` sets L1 properties through `combine()`, and `MIXINS_DESIGN_GUIDELINES.md` states that
-`combine()` **overrides** arrays rather than merging them. Appending to a collection therefore needs a
-custom `applyTo()`, which is a hand-written mixin. Each one below appends to the collection it owns;
-none replaces it.
+**Every mixin here exists for typed inputs and validation, not for merge behaviour.** The L1
+properties these own are collections of ARNs, raw second counts and open-ended strings. The mixins
+take `IQueueRef`, `Duration`, `Permission` and `Channel`, map them to the CFN shape inside
+`applyTo()`, and reject at construction or synthesis the values the service will reject at deploy.
+`CfnPropsMixin` is typed to the L1's own property shape, so it cannot accept a construct reference or
+a `Duration`, and it validates nothing.
+
+Appending is **not** a reason. `CfnPropsMixin` already appends:
+
+```ts
+new CfnPropsMixin(CfnQueue, { quickConnectArns: [arn] }, {
+  strategy: PropertyMergeStrategy.combine({ arrays: ArrayMergeStrategy.append() }),
+});
+```
+
+`ArrayMergeStrategy` offers `replace()` (the `combine()` default), `append()`, `prepend()`,
+`replaceByIndex()` and `replaceByKey(key)`. Each mixin below delegates its write to `CfnPropsMixin`
+with `append()` rather than hand-rolling `[...existing, ...added]`, so the merge semantics are the
+framework's and not this module's.
+
+Because a mixin can be applied twice, each one that owns a collection with a uniqueness rule adds a
+`node.addValidation()` check, so a duplicate fails at synthesis instead of at deploy. Permissions are
+a set and are de-duplicated silently; a repeated queue/channel pair, quick connect or proficiency is
+an error.
+
+A mixin changes a construct in the **same CDK app**. It cannot reach a resource in another
+deployment, and it cannot change a resource imported with a `from*` method.
 
 The L1 examples below use the generated constructs, which stay in `aws-cdk-lib` during the alpha:
 
@@ -275,9 +335,7 @@ new connect.Queue(this, 'Queue', { /* ... */ })
 ### RoutingProfileQueues
 
 The queues a routing profile draws contacts from, with the channel each entry serves and its routing
-order. The collection is additive by service design: the Connect Customer console instructs you to
-"add the queue twice" to give one queue different priorities on different channels, so duplicates are
-intentional and nothing is de-duplicated on merge.
+order.
 
 ```ts
 // Applied to L1:
@@ -298,6 +356,10 @@ new connect.RoutingProfile(this, 'Profile', { /* ... */ })
     delay: Duration.seconds(0),
   }]));
 ```
+
+One entry is one queue on one channel. Giving a queue a different priority per channel means two
+entries, which the admin guide describes as adding the queue twice. The same queue on the **same**
+channel twice is a duplicate and fails at synthesis.
 
 ### RoutingProfileManualAssignmentQueues
 
@@ -322,7 +384,7 @@ new connect.RoutingProfile(this, 'Profile', { /* ... */ })
 
 ### SecurityProfilePermissions
 
-The permissions the profile grants.
+The permissions the profile grants. Repeated permissions are de-duplicated.
 
 ```ts
 // Applied to L1:
@@ -342,7 +404,6 @@ new connect.SecurityProfile(this, 'Profile', {
 }).with(new connect.mixins.SecurityProfilePermissions([
   connect.Permission.BASIC_AGENT_ACCESS,
   connect.Permission.QUEUES_VIEW,
-  connect.Permission.ACCESS_METRICS_REAL_TIME_METRICS,
 ]));
 ```
 
@@ -355,14 +416,16 @@ Third-party applications and MCP servers the profile gives agents access to.
 new connectlib.CfnSecurityProfile(this, 'L1Profile', { /* required props */ })
   .with(new connect.mixins.SecurityProfileApplications([{
     namespace: 'my-crm',
-    permissions: ['ACCESS'],
+    applicationPermissions: ['ACCESS'],
+    applicationType: connect.ApplicationType.THIRD_PARTY_APPLICATION,
   }]));
 
 // Applied to L2:
 new connect.SecurityProfile(this, 'Profile', { /* ... */ })
   .with(new connect.mixins.SecurityProfileApplications([{
     namespace: 'my-crm',
-    permissions: ['ACCESS'],
+    applicationPermissions: ['ACCESS'],
+    applicationType: connect.ApplicationType.THIRD_PARTY_APPLICATION,
   }]));
 ```
 
@@ -371,18 +434,18 @@ new connect.SecurityProfile(this, 'Profile', { /* ... */ })
 The flow modules linked to the profile.
 
 ```ts
-declare const callbackModuleId: string;
+declare const callbackModule: connect.IContactFlowModule;
 
 // Applied to L1:
 new connectlib.CfnSecurityProfile(this, 'L1Profile', { /* required props */ })
   .with(new connect.mixins.SecurityProfileAllowedFlowModules([
-    { flowModuleId: callbackModuleId },
+    { flowModule: callbackModule },
   ]));
 
 // Applied to L2:
 new connect.SecurityProfile(this, 'Profile', { /* ... */ })
   .with(new connect.mixins.SecurityProfileAllowedFlowModules([
-    { flowModuleId: callbackModuleId },
+    { flowModule: callbackModule },
   ]));
 ```
 
@@ -391,6 +454,8 @@ new connect.SecurityProfile(this, 'Profile', { /* ... */ })
 Restricts which resources the profile can reach, by resource tag or by agent hierarchy.
 
 ```ts
+declare const supportTeam: connect.IUserHierarchyGroup;
+
 // Applied to L1:
 new connectlib.CfnSecurityProfile(this, 'L1Profile', { /* required props */ })
   .with(new connect.mixins.SecurityProfileAccessControl({
@@ -398,16 +463,20 @@ new connectlib.CfnSecurityProfile(this, 'L1Profile', { /* required props */ })
     tagRestrictedResources: ['Queue'],
   }));
 
-// Applied to L2:
+// Applied to L2, restricting by hierarchy instead:
 new connect.SecurityProfile(this, 'Profile', { /* ... */ })
   .with(new connect.mixins.SecurityProfileAccessControl({
-    allowedAccessControlTags: { Department: 'Support' },
-    tagRestrictedResources: ['Queue'],
+    hierarchyGroup: supportTeam,
+    hierarchyRestrictedResources: ['User'],
   }));
 ```
 
-This mixin owns three L1 properties, rather than one each, because tag-based and hierarchy-based
-access control is one concept in the service documentation — see the Internal FAQ.
+This mixin owns four L1 properties, rather than one each, because tag-based and hierarchy-based
+access control is one concept in the service documentation — see the Internal FAQ. The hierarchy
+group is one of them: `hierarchyRestrictedResources` without
+`allowedAccessControlHierarchyGroupId` restricts access to nothing in particular, so the mixin
+rejects one without the other. Because that property is a single value and not a collection, applying
+this mixin twice with two different hierarchy groups is an error rather than an append.
 
 ### UserProficiencies
 
@@ -444,7 +513,8 @@ new connect.HoursOfOperation(this, 'Hours', { /* ... */ })
 ```
 
 Like `SecurityProfileAccessControl`, this owns two L1 properties — parents and children — because a
-hierarchy link is one concept.
+hierarchy link is one concept. Declaring the same link from both ends in one app is a duplicate and
+fails at synthesis.
 
 ### HoursOfOperationOverrides
 
@@ -455,12 +525,13 @@ Replaces the normal hours for a date range, such as a public holiday.
 new connectlib.CfnHoursOfOperation(this, 'L1Hours', { /* required props */ })
   .with(new connect.mixins.HoursOfOperationOverrides([{
     overrideName: 'ThanksgivingClosure',
+    overrideType: connect.HoursOfOperationOverrideType.CLOSED,
     effectiveFrom: '2027-11-25',
-    effectiveTill: '2027-11-26',
+    effectiveTill: '2027-11-25',
     config: [{
       day: connect.Day.THURSDAY,
       startTime: connect.TimeOfDay.of(0, 0),
-      endTime: connect.TimeOfDay.of(0, 0),
+      endTime: connect.TimeOfDay.of(23, 59),
     }],
   }]));
 
@@ -469,6 +540,16 @@ new connect.HoursOfOperation(this, 'Hours', { /* ... */ })
   .with(new connect.mixins.HoursOfOperationOverrides([{ /* as above */ }]));
 ```
 
+`overrideType` is what makes the intent explicit, and it is the field an earlier draft of this RFC
+omitted entirely. `AWS::Connect::HoursOfOperation` documents `OverrideType` with valid values
+`STANDARD | OPEN | CLOSED`, though the generated JSDoc publishes no value set, so the L2 supplies the
+enum. Without it, a closure has to be written as a `STANDARD` override, and writing one from `00:00`
+to `00:00` means midnight to midnight, which reads as open all day — the opposite of the intent.
+
+`config` stays **required** because the L1's `overrideConfig` is required, even for `CLOSED`: the
+resource wants the time range the override covers regardless of how it is classified. An override
+that repeats takes `recurrence` as well.
+
 ### WorkspaceAssociations
 
 The resources an agent workspace surfaces.
@@ -476,11 +557,11 @@ The resources an agent workspace surfaces.
 ```ts
 // Applied to L1:
 new connectlib.CfnWorkspace(this, 'L1Workspace', { /* required props */ })
-  .with(new connect.mixins.WorkspaceAssociations([mainFlow.contactFlowArn]));
+  .with(new connect.mixins.WorkspaceAssociations([mainFlow]));
 
 // Applied to L2:
 new connect.Workspace(this, 'Workspace', { /* ... */ })
-  .with(new connect.mixins.WorkspaceAssociations([mainFlow.contactFlowArn]));
+  .with(new connect.mixins.WorkspaceAssociations([mainFlow]));
 ```
 
 ### EmailAddressAliases
@@ -497,20 +578,6 @@ new connectlib.CfnEmailAddress(this, 'L1Email', { /* required props */ })
 // Applied to L2:
 new connect.EmailAddress(this, 'Email', { /* ... */ })
   .with(new connect.mixins.EmailAddressAliases([helpAlias]));
-```
-
-### NotificationRecipients
-
-Who a notification goes to.
-
-```ts
-// Applied to L1:
-new connectlib.CfnNotification(this, 'L1Notification', { /* required props */ })
-  .with(new connect.mixins.NotificationRecipients(['supervisor@example.com']));
-
-// Applied to L2:
-new connect.Notification(this, 'Notification', { /* ... */ })
-  .with(new connect.mixins.NotificationRecipients(['supervisor@example.com']));
 ```
 
 ### PredefinedAttributePurposes
@@ -546,9 +613,10 @@ new connect.Queue(this, 'Queue', { /* ... */ })
   }));
 ```
 
-This is the escape hatch for a service property that lands between CDK releases. It is unrelated to
-the feature decomposition in the Internal FAQ, and because `combine()` overrides arrays, it cannot be
-used to append to any collection a hand-written mixin above owns.
+This is the escape hatch for a service property that lands between CDK releases. It takes the same
+`strategy` option as the internal `CfnPropsMixin`, so it can append to a collection as well as
+replace one — pass `PropertyMergeStrategy.combine({ arrays: ArrayMergeStrategy.append() })` when you
+mean to add to what a hand-written mixin above already set.
 
 ---
 
@@ -563,28 +631,29 @@ raiser (the `status/api-approved` label was applied to the RFC pull request):
 
 ### What are we launching today?
 
-`@aws-cdk/aws-connect-alpha`, an experimental module with L2 constructs for the `AWS::Connect`
-namespace: `Instance`, `Queue`, `RoutingProfile`, `ContactFlow` and `ContactFlowModule`,
-`PhoneNumber`, `HoursOfOperation`, `User`, `SecurityProfile`, `QuickConnect`, `Rule`,
-`IntegrationAssociation`, the `DataTable` family, `Workspace` and the rest — 37 constructs, one for
-each resource type with a generated L1 — plus 15 mixins and grants and metrics Facades. It adds no
-CloudFormation resource types and changes no existing module.
+`@aws-cdk/aws-connect-alpha`, an experimental module with L2 constructs for all 39 resource types in
+the `AWS::Connect` namespace: `Instance`, `Queue`, `RoutingProfile`, `ContactFlow` and
+`ContactFlowModule`, `PhoneNumber`, `HoursOfOperation`, `User`, `SecurityProfile`, `QuickConnect`,
+`Rule`, `IntegrationAssociation`, the `DataTable` family, `Workspace` and the rest — plus 14 mixins
+and grants and metrics Facades. It adds no CloudFormation resource types and changes no existing
+module.
 
 ### Why should I use this feature?
 
 - **IAM that is correct by construction.** Connect Customer authorizes against instance-scoped ARNs
   that nest resource ids inside the instance ARN. Hand-written policies get this wrong quietly.
-  `grants` builds them from the resource.
+  `grants` builds them from the resource, one method per API rather than per wildcard.
 - **The associations CloudFormation does not model.** Attaching Cases to an instance has no
   declarative CloudFormation path; `IntegrationAssociation` with a typed `IntegrationType` is one.
-- **Typed references instead of ARN strings.** A queue's hours of operation, a phone number's flow, a
-  user's routing profile are all construct references, so a rename or deletion is a compile error
+- **Typed references instead of ARN strings.** A queue's hours of operation, a user's routing profile
+  and a workspace's associations are construct references, so a rename or deletion is a compile error
   rather than a deploy failure.
-- **Collections you can add to.** A routing profile's queues, a security profile's permissions and a
-  user's proficiencies are mixins that append, so a second stack or a second construct file can
-  extend one that already exists instead of restating the whole list.
+- **Values validated where the service documents a limit.** Routing priority 1–99, delay 0–9999
+  seconds, proficiency level 1–5, no `VOICE` on a manual assignment queue, no duplicate queue/channel
+  pair. All of it fails at synthesis rather than at deploy.
 - **Metrics without ARN assembly.** `queue.metrics.contactsInQueue()` instead of constructing
-  dimensions by hand.
+  dimensions by hand — and an error at synthesis when the queue was imported without the name those
+  dimensions need.
 
 ### Who is the target customer?
 
@@ -595,18 +664,21 @@ deployments with traffic distribution groups.
 
 ### Why are we doing this?
 
-`AWS::Connect` is among the largest AWS namespaces with no L2 support at all. The cost falls in three
+`AWS::Connect` is among the largest AWS namespaces with no L2 support at all. The cost falls in four
 places: IAM, where instance-scoped ARNs are genuinely hard to get right; cross-resource references,
-which are bare strings today; and the associations CloudFormation does not express declaratively.
+which are bare strings today; the documented numeric and enum limits nothing enforces until deploy;
+and the associations CloudFormation does not express declaratively.
 
 ### Why should we _not_ do this?
 
-1. **Size.** 37 constructs in one module is a large API surface to review and maintain.
+1. **Size.** 39 constructs in one module is a large API surface to review and maintain.
 2. **The namespace grows fast.** It gained `DataLakeAssociation`, `Metric`, `TestCase` and the
-   `DataTable` family within two months of this RFC being drafted — roughly seven new types per
-   quarter across the Connect Customer family. Alpha absorbs that; a stable module would not.
+   `DataTable` family within two months of this RFC being drafted, and `UseCase` and `Vocabulary`
+   gained L1s during the drafting itself — roughly seven new types per quarter across the Connect
+   Customer family. Alpha absorbs that; a stable module would not.
 3. **Some configuration is imperative.** User hierarchy and instance storage are shaped by APIs
-   rather than by resources, and map awkwardly onto declarative constructs.
+   rather than by resources, and map awkwardly onto declarative constructs. So does attaching a
+   phone number to a flow, which has no CloudFormation path at all.
 4. **The status quo works.** L1s cover the whole namespace today.
 
 ### What is the technical solution (design) of this feature?
@@ -616,7 +688,8 @@ which are bare strings today; and the associations CloudFormation does not expre
 *[awslint:construct-interface]*. The reference interfaces come from the build system and are
 deliberately not declared here: `IInstanceRef` carries `instanceRef: InstanceReference`, and
 `InstanceReference` carries `instanceArn`. Resource interfaces therefore declare only the
-*additional* CloudFormation attributes, each tagged `@attribute`.
+*additional* CloudFormation attributes, each tagged `@attribute` — and only the ones an imported
+resource can actually supply.
 
 ```ts
 /**
@@ -630,15 +703,6 @@ export interface IInstance extends cdk.IResource, IInstanceRef {
 
   /** The identifier of the instance. @attribute Id */
   readonly instanceId: string;
-
-  /** When the instance was created. @attribute CreatedTime */
-  readonly instanceCreatedTime: string;
-
-  /** The state of the instance. @attribute InstanceStatus */
-  readonly instanceStatus: string;
-
-  /** The service role used by the instance. @attribute ServiceRole */
-  readonly instanceServiceRole: string;
 
   /** Grant permissions on this instance. */
   readonly grants: InstanceGrants;
@@ -660,9 +724,6 @@ export interface IQueue extends cdk.IResource, IQueueRef {
   /** The ARN of the queue. @attribute QueueArn */
   readonly queueArn: string;
 
-  /** The type of the queue. @attribute Type */
-  readonly queueType: string;
-
   /** Grant permissions on this queue. */
   readonly grants: QueueGrants;
 
@@ -680,37 +741,51 @@ export interface IQueue extends cdk.IResource, IQueueRef {
 export interface IContactFlow extends cdk.IResource, IContactFlowRef {}
 ```
 
+**Attributes an import cannot supply stay off the interface.** `CfnInstance` also vends
+`CreatedTime`, `InstanceStatus` and `ServiceRole`, and `CfnQueue` vends `Type`,
+`LastModifiedTime` and `LastModifiedRegion`. An instance reached through `fromInstanceArn` has no way
+to produce any of them, so they are properties of the `Instance` and `Queue` *classes* rather than
+members of `IInstance` and `IQueue`. Putting them on the interface would force every import to either
+lie or throw.
+
 **The attribute surface is uneven, which is the main reason to state the interfaces explicitly.**
-Verified against the generated L1s, not the documentation:
+The attribute columns below were read from the generated L1s in 2.278.0. The `Ref` column is from the
+CloudFormation Template Reference and has **not** been confirmed against a deployed stack:
 
-| Resource | `Ref` returns | Additional `Fn::GetAtt` attributes |
+| Resource | Attributes on the L1 | `Ref` per the docs |
 | --- | --- | --- |
-| `AWS::Connect::Instance` | instance id | `Arn`, `Id`, `CreatedTime`, `InstanceStatus`, `ServiceRole` |
-| `AWS::Connect::Queue` | queue name | `QueueArn`, `Type`, `LastModifiedTime`, `LastModifiedRegion` |
-| `AWS::Connect::ContactFlow` | flow name | `ContactFlowArn` |
+| `AWS::Connect::Instance` | `attrArn`, `attrId`, `attrCreatedTime`, `attrInstanceStatus`, `attrServiceRole` | instance id |
+| `AWS::Connect::Queue` | `attrQueueArn`, `attrType`, `attrLastModifiedTime`, `attrLastModifiedRegion` | queue name |
+| `AWS::Connect::ContactFlow` | `attrContactFlowArn` | flow name |
 
-Queue having no id is absorbed by the L2 rather than passed to the customer. The `Instance` row
-carries a live discrepancy worth flagging to the CDK team: the generated `CfnInstance.instanceRef`
-getter returns `{ instanceArn: this.ref }`, but `Ref` on this resource returns the instance *id*, and
-`attrArn` is a separate `getAtt("Arn")`. The L2 sources `instanceArn` from `attrArn` and builds its
-own `instanceRef`, rather than delegating to a reference that carries an id in a field named for an
-ARN. This looks like a codegen bug and is reported separately.
+Queue having no id is absorbed by the L2 rather than passed to the customer. The `Instance` row is
+also the one open question in this table: the generated `instanceRef` getter returns
+`{ instanceArn: this.ref }` while the documentation says `Ref` yields the id, and the resource
+separately vends `attrArn`. Either the documentation is stale or the reference carries an id in a
+field named for an ARN. The registry schema's primary identifier is `Arn`, and codegen maps `Ref` to
+the primary identifier, which favours the documentation being stale. The L2 sidesteps it by sourcing
+`instanceArn` from `attrArn` and `instanceId` from `attrId`, which is correct under either reading.
+**No defect is being filed until a stack that outputs `!Ref` for an instance and a queue has actually
+been deployed.**
 
-**Stateful resources.** `Instance` carries the `@stateful` annotation and a `removalPolicy` prop
-defaulting to `RemovalPolicy.RETAIN` *[awslint:state-annotation, awslint:state-removal-policy-prop]*;
-an instance holds contact records, recordings and user configuration. Every other construct in this
-module is annotated `@stateless`.
+**Stateful resources.** `Instance` and `PhoneNumber` carry the `@stateful` annotation and a
+`removalPolicy` prop *[awslint:state-annotation, awslint:state-removal-policy-prop]*. An instance
+holds contact records, recordings and user configuration, and defaults to `RemovalPolicy.RETAIN`. A
+phone number is a claimed external identifier that may not be reclaimable, and also defaults to
+`RETAIN`. Every other construct in this module is annotated `@stateless`.
 
 **Props take reference interfaces, and the L1s are inconsistent about it.** `QueueProps.instance` is
 typed `IInstanceRef`, not `IInstance` and not `string` *[awslint:prefer-ref-interface]*. On its own
-that is only consistency with the L1, which already accepts a reference: counted at commit
-`730b2eec`, 12 of the 37 generated props interfaces type `instanceArn` as
-`connectRefs.IInstanceRef | string` — `ContactFlow`, `ContactFlowModule`, `EvaluationForm`,
-`HoursOfOperation`, `InstanceStorageConfig`, `Prompt`, `Queue`, `QuickConnect`, `RoutingProfile`,
-`SecurityProfile`, `UserHierarchyGroup`, `View`. The other 15 that take an instance — including
-`User`, `Workspace`, `EmailAddress`, `Notification`, `PredefinedAttribute`, `Rule` and `AgentStatus` —
-type it as a plain `string`. The value the L2 adds here is uniformity: every construct in the module
-takes `IInstanceRef`, so a customer never has to know which half of the namespace they are in.
+that is only consistency with the L1, which already accepts a reference: at 2.278.0, 12 of the 39
+generated props interfaces type `instanceArn` as `connectRefs.IInstanceRef | string` —
+`ContactFlow`, `ContactFlowModule`, `EvaluationForm`, `HoursOfOperation`, `InstanceStorageConfig`,
+`Prompt`, `Queue`, `QuickConnect`, `RoutingProfile`, `SecurityProfile`, `UserHierarchyGroup`,
+`View`. Fifteen more type it as a plain `string` — including `User`, `Workspace`, `EmailAddress`,
+`Notification`, `PredefinedAttribute`, `Rule` and `AgentStatus` — and twelve take no instance at all.
+Worse, the plain-string ones are named `instanceId` on some resources and `instanceArn` on others
+while several of the `instanceId` fields in fact want the ARN; `IntegrationAssociation.InstanceId` is
+one. The value the L2 adds here is uniformity: every construct in the module takes
+`instance: IInstanceRef`, so a customer never meets the mismatch.
 
 **Enum-like classes where the service's value set is open.** `Permission`, `Channel` and
 `IntegrationType` are enum-like classes with static members and an `of()` escape hatch; Connect
@@ -722,7 +797,9 @@ interfaces *[awslint:no-grants]*.
 ```ts
 class InstanceGrants {
   static fromInstance(instance: IInstanceRef): InstanceGrants;
-  startOutboundContact(grantee: iam.IGrantable): iam.Grant;
+  startOutboundVoiceContact(grantee: iam.IGrantable): iam.Grant;
+  startOutboundChatContact(grantee: iam.IGrantable): iam.Grant;
+  startOutboundEmailContact(grantee: iam.IGrantable): iam.Grant;
   manageContactAttributes(grantee: iam.IGrantable): iam.Grant;
   describe(grantee: iam.IGrantable): iam.Grant;
 }
@@ -731,35 +808,42 @@ class InstanceGrants {
 ### How are features decomposed into building blocks?
 
 Produced by the `mixin-analysis` procedure against the
-[Mixins, Facades and Traits guidelines](https://github.com/aws/aws-cdk/blob/main/docs/MIXINS_DESIGN_GUIDELINES.md).
-All **236** L1 properties across the 37 generated resources are accounted for; the full
-property-by-property table is in the analysis report.
+[Mixins, Facades and Traits guidelines](https://github.com/aws/aws-cdk/blob/main/docs/MIXINS_DESIGN_GUIDELINES.md),
+then recounted against 2.278.0. All **250** L1 properties across the 39 resources are accounted for:
+18 owned by hand-written mixins, 27 tag properties, 191 pass-through, 5 required arrays, 5
+channel-keyed arrays and 4 resource-constituting collections.
+
+The dividing line is **typed input and validation**, not merge behaviour. A property whose L2 shape is
+the L1 shape goes through `CfnPropsMixin` in glue code, which is the exclusion the guidelines state:
+mixins are not for a feature where "the implementation is primarily passing values through to the L1
+resource." A collection the L2 wants to express as construct references, `Duration`s or enum-like
+values, with a documented limit to enforce, earns a hand-written mixin.
 
 | Feature | Building Block | Reasoning |
 | --- | --- | --- |
-| Queue quick connects | Mixin (hand-written) | Additive array; `combine()` would replace it |
-| Queue additional email addresses | Mixin (hand-written) | Additive array |
-| Routing profile queues | Mixin (hand-written) | Additive array; duplicates are intentional per service docs |
-| Routing profile manual assignment queues | Mixin (hand-written) | Additive array; rejects `VOICE` |
-| Security profile permissions | Mixin (hand-written) | Additive array |
-| Security profile applications | Mixin (hand-written) | Additive array |
-| Security profile allowed flow modules | Mixin (hand-written) | Additive array |
-| Security profile access control | Mixin (hand-written) | Three additive arrays, one service concept |
-| User proficiencies | Mixin (hand-written) | Additive array; `level` validated 1–5 |
-| Hours of operation hierarchy | Mixin (hand-written) | Two additive arrays, one service concept |
-| Hours of operation overrides | Mixin (hand-written) | Additive array; date range validated |
-| Workspace associations | Mixin (hand-written) | Additive array |
-| Email address aliases | Mixin (hand-written) | Additive array |
-| Notification recipients | Mixin (hand-written) | Additive array |
-| Predefined attribute purposes | Mixin (hand-written) | Additive array |
+| Queue quick connects | Mixin (hand-written) | Takes `IQuickConnectRef`, not ARN strings; synth-time duplicate check |
+| Queue additional email addresses | Mixin (hand-written) | Takes `IEmailAddressRef`; maps to `EmailAddressProperty` |
+| Routing profile queues | Mixin (hand-written) | Takes `IQueueRef`, `Channel` and `Duration`; validates priority 1–99 and delay 0–9999 s; duplicate queue/channel check |
+| Routing profile manual assignment queues | Mixin (hand-written) | As above, and rejects `Channel.VOICE` |
+| Security profile permissions | Mixin (hand-written) | Takes the `Permission` enum-like class; de-duplicates |
+| Security profile applications | Mixin (hand-written) | Takes `ApplicationType`; required-together namespace and permissions the L1 leaves optional |
+| Security profile allowed flow modules | Mixin (hand-written) | Takes `IContactFlowModuleRef`, deriving the id the L1 wants |
+| Security profile access control | Mixin (hand-written) | Four properties, one concept; takes `IUserHierarchyGroupRef`; rejects a hierarchy restriction with no group |
+| User proficiencies | Mixin (hand-written) | Validates `level` 1–5; duplicate name/value check |
+| Hours of operation hierarchy | Mixin (hand-written) | Takes `IHoursOfOperationRef`; two properties, one concept; rejects a link declared from both ends |
+| Hours of operation overrides | Mixin (hand-written) | Couples `overrideType` to whether `config` is allowed; validates the date range |
+| Workspace associations | Mixin (hand-written) | Takes construct references rather than ARN strings |
+| Email address aliases | Mixin (hand-written) | Takes `IEmailAddressRef` |
+| Predefined attribute purposes | Mixin (hand-written) | Appends to an open-ended string collection the L2 does not otherwise surface |
 | Grants, all resources | Facade | Serves an external consumer (the grantee) |
 | Metrics, all resources | Facade | Serves an external consumer (the operator) |
-| Instance feature toggles (13 `Attributes` members) | CfnPropsMixin | Property pass-through; mixins cannot change optionality or defaults, and `inboundCalls` / `outboundCalls` are required and defaulted |
-| Per-channel configs (`phoneNumberConfigs`, `autoAcceptConfigs` and siblings) | L2 props | Arrays keyed by a required `channel`, not peers — an additive merge would produce an invalid resource |
+| Notification recipients | **L2 prop, required** | A notification with no recipients is not a notification; changing `Recipients` replaces the resource |
+| Instance feature toggles (14 `Attributes` members) | CfnPropsMixin | Property pass-through; mixins cannot change optionality or defaults, and `inboundCalls` / `outboundCalls` are required and defaulted |
+| Per-channel configs (`phoneNumberConfigs`, `autoAcceptConfigs` and siblings) | L2 props, map-shaped | A map keyed by `Channel` makes per-channel uniqueness a type-level fact instead of a runtime check |
 | Resource-constituting collections (`pages`, `media`, `fields`, `defaults`) | L2 props | Define the resource rather than extend it |
 | Required arrays (`HoursOfOperation.config`, `User.securityProfileArns`, `EvaluationForm.items`, `View.actions`, `RoutingProfile.mediaConcurrencies`) | L2 props | Mixins cannot change optionality. `mediaConcurrencies` is both required and channel-keyed; it is counted here, not above |
-| Tags, 25 properties | TagManager | Handled by CDK |
-| 179 further scalar and nested properties | CfnPropsMixin | Pure pass-through |
+| Tags, 27 properties | TagManager | Handled by CDK |
+| 191 further properties, counting notification recipients | CfnPropsMixin | Pure pass-through |
 
 See Appendix D: Proposed Mixin Interfaces for full interface definitions.
 
@@ -785,21 +869,26 @@ EventBridge events mixin in `@aws-cdk/mixins-preview`, which RFC 1022 also ident
 experimental Connect Customer mixin. The generated `Cfn*PropsMixin` classes are a build artifact of
 `@aws-cdk/cfn-property-mixins` and are not committed.
 
-**Two decisions depart from one mixin per L1 property**, and the Bar Raiser should push back if either
-reads wrong. `SecurityProfileAccessControl` owns `allowedAccessControlTags`,
-`tagRestrictedResources` and `hierarchyRestrictedResources`; `HoursOfOperationHierarchy` owns
-`parentHoursOfOperations` and `childHoursOfOperations`. In both cases the service documentation treats
-the group as one concept, and splitting them would make a customer apply three objects, or two, to
-express one intent.
+**Three decisions depart from one mixin per L1 property**, and the Bar Raiser should push back if any
+reads wrong. `SecurityProfileAccessControl` owns `allowedAccessControlTags`, `tagRestrictedResources`,
+`hierarchyRestrictedResources` and `allowedAccessControlHierarchyGroupId`;
+`HoursOfOperationHierarchy` owns `parentHoursOfOperations` and `childHoursOfOperations`; and
+`HoursOfOperationOverrides` owns `hoursOfOperationOverrides` with `overrideType` governing whether
+`config` is legal. In each case the service documentation treats the group as one concept, and
+splitting them would make a customer apply several objects to express one intent — or, for the
+override type, allow a combination the service rejects.
 
-**Two collections are typed as primitives rather than construct references**, which the construct
-interface guideline would rather they were not. `WorkspaceAssociations` takes ARN strings and
-`NotificationRecipients` takes recipient strings; `SecurityProfileAllowedFlowModules` and
-`UserProficiencies` reference a flow module and a predefined attribute by identifier. The L1 wants
-an id or a name, while the available reference interface carries an ARN, and Connect Customer's
-nested ARN form — `…:instance/<instanceId>/flow-module/<moduleId>` — does not split cleanly under
-`ArnFormat.SLASH_RESOURCE_NAME`. Taking the reference and deriving the identifier inside `applyTo`
-is the compliant alternative and should be settled before implementation.
+`GranularAccessControlConfiguration`, which carries data-table access permissions, is a
+pass-through L2 prop rather than part of the access-control mixin: it is a nested object, not a
+collection, and it concerns data-table rows rather than resource reachability.
+
+**One collection is typed as primitives rather than construct references.**
+`PredefinedAttributePurposes` takes strings, because the service publishes no value set for them.
+Everything else — workspace associations, notification recipients, flow modules, hierarchy groups —
+takes a reference interface, deriving the identifier the L1 wants inside `applyTo` with
+`Fn.select(3, Fn.split('/', arn))` where the ARN does not split cleanly under
+`ArnFormat.SLASH_RESOURCE_NAME`. That closes what an earlier draft of this RFC carried as an open
+issue.
 
 ### Is this a breaking change?
 
@@ -810,50 +899,63 @@ No. New module, no existing API changed.
 **One module for the whole Connect Customer family.** Rejected. CDK is one module per CloudFormation
 namespace, and it would bloat the dependency for customers who use only core Connect Customer.
 
-**One RFC for all four namespaces.** Rejected after drafting it. 71 resource types in one review is
-a single point of blockage: a question about Customer Profiles stalls Connect Customer. Splitting
-costs the unified integration model (see below) and buys independent review and release.
+**One RFC for all four namespaces.** Rejected after drafting it. 71 resource types in one review is a
+single point of blockage: a question about Customer Profiles stalls Connect Customer. Splitting costs
+the unified integration model (see below) and buys independent review and release.
 
 **A typed cross-module integration interface (`IConnectIntegrable`) in v1.** Deferred. It is the one
 piece of API that would couple this module to its siblings and force a review order on them. The
 string-ARN form of `addIntegration` is less elegant and available immediately; the typed form is
 additive. Open issue 4.
 
-**Props rather than mixins for the additive collections.** Rejected, and this is the decision the
-mixin analysis turned on. A `queues: RoutingProfileQueue[]` prop reads more naturally than
-`.with(new RoutingProfileQueues([...]))`, and it is what the first draft of this RFC proposed. It
-cannot append: a customer who wants to add one queue to a profile defined in another file has to
-restate the whole array, and the generated `CfnPropsMixin` cannot help because `combine()` overrides
-arrays. 18 of the 27 optional arrays in this namespace are collections a customer will extend —
-grouped into the 15 mixins above — so the mixin form is the one that composes.
+**Props rather than mixins for the additive collections.** This is the decision the mixin analysis
+turned on, and an earlier draft of this RFC got the reasoning wrong. That draft argued a prop cannot
+append, because `combine()` replaces arrays. It can: `CfnPropsMixin` takes a `strategy`, and
+`ArrayMergeStrategy.append()` has been available since well before this module was prototyped. The
+argument that survives is narrower. A prop is a fine way to *set* a collection; it is a poor way to
+accept `IQueueRef` plus `Channel` plus `Duration` and validate three documented ranges, and it cannot
+be applied to an L1 at all. The mixins exist for the typed surface and the validation, and the same
+feature then works on `CfnQueue` and `Queue` alike.
 
-**All 27 optional arrays as mixins.** Rejected. The other nine are either keyed by channel, so
-appending a second entry for the same channel produces an invalid resource, or they constitute the
-resource rather than extend it. A mixin over those would be a worse prop.
+**Keeping the collections as props as well, delegating to the mixins.** Considered and not taken,
+though it is the closest call in this RFC. `MIXINS_DESIGN_GUIDELINES.md` does say "mixins are not a
+replacement for construct properties," and its *Refactoring L2 Properties into Mixins* section keeps
+the property — but that section is explicitly about preserving backward compatibility when extracting
+a property from a released L2, and this module has no released API. Shipping both spellings of
+fourteen collections doubles the surface the Bar Raiser reviews and gives every customer two ways to
+do one thing, with a merge question whenever they use both. The cost is discoverability, which is
+drawback 3, and the README answers it by pointing at the Mixins section from the first example that
+needs one. If the Bar Raiser prefers both spellings, adding the props later is additive; removing
+them would not be.
 
-**Map-shaped props for the per-channel configs.** Not in this RFC, but it is the recommended
-alternative for `phoneNumberConfigs`, `autoAcceptConfigs` and their siblings: those arrays exist only
-because CloudFormation has no map type, and a map keyed by `Channel` makes the per-channel uniqueness
-a type-level fact. Worth deciding with the Bar Raiser; it is additive either way.
+**All 27 optional arrays as mixins.** Rejected, but not because a mixin is impossible. An earlier
+draft claimed the per-channel arrays could not be mixins because appending a second entry for the
+same channel produces an invalid resource; `ArrayMergeStrategy.replaceByKey('channel')` merges them
+correctly. They are props because the channel set is small and closed, so a map keyed by `Channel`
+makes uniqueness a *type-level* fact rather than something a merge strategy has to get right. The
+resource-constituting collections stay props because the resource is not valid without them, and a
+mixin cannot change optionality.
 
 **Contact flow authoring in this module.** Rejected, and now moot:
 [RFC 1022](https://github.com/aws/aws-cdk-rfcs/pull/1025) proposes
-`@aws-cdk/aws-connect-flow-builder-alpha` for flow content and explicitly defers the `ContactFlow` and
-`ContactFlowModule` resource L2s to this module. The seam is the `content` string, so neither module
-depends on the other.
+`@aws-cdk/aws-connect-flow-builder-alpha` for flow content and explicitly defers the `ContactFlow`
+and `ContactFlowModule` resource L2s to this module. The seam is the `content` string, so neither
+module depends on the other.
 
 ### What are the drawbacks of this solution?
 
-1. **37 constructs and 15 mixins** is a large surface to review in one pass.
+1. **39 constructs and 14 mixins** is a large surface to review in one pass.
 2. **`addIntegration` takes an ARN string**, so a mistyped target is a deploy failure rather than a
    compile error, until open issue 4 is settled.
 3. **Mixins are a newer pattern and the discoverability is worse than props.** A customer reading
    `RoutingProfileProps` will not find `queues` there and has to know to look for a mixin. The README
-   points at the Mixins section from the routing profile example for exactly this reason.
+   points at the Mixins section from the routing profile example for exactly this reason, and the
+   alternatives section above explains why both spellings are not shipped.
 4. **The module lags the service.** New resource types need a CDK release; the escape hatch is the L1.
 5. **Splitting the RFCs means no single document shows the whole Connect Customer family.** The
    integration model is described here and referenced from the siblings.
-6. **Two resource types are not covered at all.** `UseCase` and `Vocabulary` have no generated L1.
+6. **Attaching a phone number to a flow is still imperative.** CloudFormation models no such
+   property, so the L2 cannot express it without a custom resource. Open issue 10.
 
 ### What is the high-level project plan?
 
@@ -863,14 +965,12 @@ this plan expressed its schedule in absolute dates and silently expired.
 | Phase | Work | Duration |
 | --- | --- | --- |
 | **1** | `Instance`, `Queue`, `RoutingProfile`, `HoursOfOperation`, `ContactFlow`, `ContactFlowVersion`, `ContactFlowModule`, `ContactFlowModuleVersion`, `ContactFlowModuleAlias`, `PhoneNumber`, `User`, `SecurityProfile`, `QuickConnect`, and the 11 mixins over those resources | 5 weeks |
-| **2** | `Rule`, `AgentStatus`, `Prompt`, `EvaluationForm`, `TaskTemplate`, `View` + `ViewVersion`, `PredefinedAttribute`, `TestCase`, `Metric`, and `PredefinedAttributePurposes` | 3 weeks |
-| **3** | `IntegrationAssociation`, `DataLakeAssociation`, `InstanceStorageConfig`, `SecurityKey`, `ApprovedOrigin`, `UserHierarchyGroup`, `UserHierarchyStructure`, `TrafficDistributionGroup` | 3 weeks |
-| **4** | `DataTable` + `DataTableAttribute` + `DataTableRecord`, `EmailAddress`, `Notification`, `Workspace`, and their 3 mixins | 2 weeks |
-
-`UseCase` and `Vocabulary` are added when codegen produces their L1s.
+| **2** | `Rule`, `AgentStatus`, `Prompt`, `EvaluationForm`, `TaskTemplate`, `View` + `ViewVersion`, `PredefinedAttribute`, `Vocabulary`, `TestCase`, `Metric`, and `PredefinedAttributePurposes` | 3 weeks |
+| **3** | `IntegrationAssociation`, `UseCase`, `DataLakeAssociation`, `InstanceStorageConfig`, `SecurityKey`, `ApprovedOrigin`, `UserHierarchyGroup`, `UserHierarchyStructure`, `TrafficDistributionGroup` | 3 weeks |
+| **4** | `DataTable` + `DataTableAttribute` + `DataTableRecord`, `EmailAddress`, `Notification`, `Workspace`, and their 2 mixins | 2 weeks |
 
 Each phase lands as its own pull request with unit tests, integration tests and README sections, so
-review is incremental rather than one 37-resource drop.
+review is incremental rather than one 39-resource drop.
 
 The Connect Customer team owns the module. When the namespace gains a resource type, the team adds it.
 
@@ -895,73 +995,76 @@ The Connect Customer team owns the module. When the namespace gains a resource t
 5. **`DataTableRecord` models data, not infrastructure.** Managing individual records through stack
    lifecycle has surprising deletion semantics. It may be better left L1-only.
 6. **EventBridge helpers.** Connect Customer publishes contact and agent events;
-   `onContactConnected()` style helpers are not in this RFC. `@aws-cdk/mixins-preview` already
-   carries a generated Connect Customer events mixin, so the question is whether this module should
-   surface it.
-7. **Construct references for the four identifier-typed mixin collections**, described under feature
-   decomposition.
-8. **`Instance` auto-mute agent on hold** is a shipped console feature and is in the CloudFormation
-   documentation, but `AttributesProperty` has only 13 members at commit `730b2eec` and
-   `autoMuteAgentOnHold` is absent. No construct can cover a property outside the L1 spec; it is added
-   when the spec is.
-9. **How to express 264 security profile permissions.** Two bare strings plus 262 of the form
-   `Resource.Action` over 104 resources and 39 actions. Three shapes, none obviously right. A flat
-   enum-like class means 264 static members (`Permission.QUEUES_VIEW`), which is a large generated
-   surface but gives autocomplete the whole set. A composed form
-   (`Permission.of('Queues', Action.VIEW)`) is small but lets you name a pair the service rejects,
-   because the actions are not uniform across resources — `Queues` has `EnableAndDisable`,
-   `AccessMetrics` has `RealTimeMetrics`, and most resources have neither. Generating the members from
-   the service's own list keeps them honest but needs a source the CDK build can read, and that list
-   is documentation today, not an API. Worth deciding with the API Bar Raiser before `SecurityProfile`
-   is written. `of()` is the escape hatch whichever shape wins.
+   `onContactConnected()` style helpers are not in this RFC. `@aws-cdk/mixins-preview` already carries
+   a generated Connect Customer events mixin, so the question is whether this module surfaces it.
+7. **`Ref` on `AWS::Connect::Instance` and `AWS::Connect::Queue`.** Deploy a stack that outputs
+   `!Ref` for both before deciding whether the documentation or the generated reference is wrong, and
+   file upstream against whichever it turns out to be. The L2 is correct either way.
+8. **`GranularAccessControlConfiguration` is a pass-through prop today.** Once data tables have an L2,
+   its `dataTableAccessControlConfiguration` should probably take `IDataTableRef` rather than a name,
+   which would make it a mixin on the same footing as the other access controls.
+9. **How many of the 264 security profile permissions to ship as static members.** Two bare strings
+   plus 262 of the form `Resource.Action` over 104 resources and 39 actions. A flat class with all 264
+   gives autocomplete the whole set but cannot be maintained by hand, and the list exists only as
+   documentation — there is no API to generate it from. A composed form
+   (`Permission.of('Queues', Action.VIEW)`) is small but lets a customer name a pair the service
+   rejects, because the actions are not uniform across resources: `Queues` has `EnableAndDisable`,
+   `AccessMetrics` has `RealTimeMetrics`, and most resources have neither. The proposal is roughly 30
+   static members for the commonly used permissions plus `of()` with a format check, accepting that
+   the long tail is reached by string. Worth deciding with the API Bar Raiser before
+   `SecurityProfile` is written.
+10. **A custom resource for `AssociatePhoneNumberContactFlow`.** `AWS::Connect::PhoneNumber` claims a
+    number and targets an instance or a traffic distribution group, but attaching it to a contact
+    flow is API-only. A custom resource would make the common case declarative at the cost of a
+    Lambda in every stack that uses it.
 
 ## Appendix
 
 ### A. Prototype status
 
-The module is implemented in an `aws/aws-cdk` checkout pinned to `730b2eec`, the same commit
-`@aws-cdk/aws-connect-flow-builder-alpha` is developed against, so the two compose in one checkout.
+The counts, property names and types in this RFC come from `aws-cdk-lib` 2.278.0. **The prototype
+does not: it was written against an `aws/aws-cdk` checkout pinned to `730b2eec` (2026-08-31), the
+commit `@aws-cdk/aws-connect-flow-builder-alpha` was developed against.** Re-pinning it is the first
+implementation task, and the delta is known: `Attributes` gained `AutoMuteAgentOnHold`, so the
+feature-toggle props go from thirteen to fourteen, and `CfnUseCase` and `CfnVocabulary` now exist.
 
 **Built so far:** the package scaffold, module configuration, and the `Instance` construct with
-`IInstance`, `InstanceBase`, `IdentityManagementType`, the thirteen feature-toggle props, validation
-of the `EXISTING_DIRECTORY` / `CONNECT_MANAGED`-`SAML` split, and `RETAIN` by default. `tsc --noEmit`
-is clean on that one construct.
+`IInstance`, `InstanceBase`, `IdentityManagementType`, the feature-toggle props, validation of the
+`EXISTING_DIRECTORY` / `CONNECT_MANAGED`-`SAML` split, and `RETAIN` by default. `tsc --noEmit` is
+clean on that one construct at the pinned commit.
 
-**Not built:** the other 36 constructs, all 15 mixins, the grants and metrics Facades, unit tests,
+**Not built:** the other 38 constructs, all 14 mixins, the grants and metrics Facades, unit tests,
 README rosetta examples and integration tests. `awslint` and `jsii` have not been run against the
 module at all, so none of the awslint rules cited in this RFC have been machine-checked — they are
 read from `DESIGN_GUIDELINES.md` and applied by hand. The mixin interfaces in Appendix D are proposed
-shapes, not compiled code.
+shapes, not compiled code. No stack from this module has been deployed, which is why open issue 7
+exists.
 
-Writing the one construct against the generated code rather than the documentation corrected two
-things that would otherwise have shipped. `AttributesProperty` has thirteen members at this commit,
-not the fourteen the CloudFormation documentation lists — `AutoMuteAgentOnHold` is absent. And
-`CfnInstance.instanceRef` returns `{ instanceArn: this.ref }` while `Ref` returns the instance id, so
-the generated reference carries an id in a field named for an ARN.
+Writing the one construct against the generated code rather than the documentation did pay for
+itself: at the pinned commit `AttributesProperty` had thirteen members where the CloudFormation
+documentation listed fourteen, which looked like a documentation error and was in fact codegen
+lagging the spec by one release. Reading generated code is necessary but not sufficient — a
+generated artifact has its own publication date, and this RFC now states which one.
 
 ### B. CloudFormation resource coverage
 
-Verified against the CloudFormation Template Reference on 2026-11-30 and against the generated L1s at
-commit `730b2eec`.
+Read from the generated L1s in `aws-cdk-lib` 2.278.0 on 2026-12-07.
 
-| Namespace | Documented | Generated L1s | Covered here |
+| Namespace | Resource types | Generated L1s | Covered here |
 | --- | --- | --- | --- |
-| `AWS::Connect` | 39 | 37 | **37**, including `ContactFlow` and `ContactFlowModule`, which RFC 1022 defers here |
+| `AWS::Connect` | 39 | 39 | **39**, including `ContactFlow` and `ContactFlowModule`, which RFC 1022 defers here |
 | `AWS::Cases` | 7 | 6 | its own RFC |
 | `AWS::CustomerProfiles` | 11 | 9 | its own RFC |
 | `AWS::Wisdom` | 14 | 12 | its own RFC |
 
-`AWS::Connect::UseCase` and `AWS::Connect::Vocabulary` are documented by CloudFormation but have no
-`CfnUseCase` or `CfnVocabulary` class, no props interface and no `CFN_RESOURCE_TYPE_NAME` anywhere in
-`aws-connect`. An L2 needs an L1 to wrap, so both are out of scope until codegen catches up. This RFC
-claims namespace-complete coverage of what is *generated*, not of what is documented.
+`AWS::Connect` is complete: `UseCase` and `Vocabulary` had no generated L1 as recently as the
+prototype's pinned commit and now do, which is why this module covers 39 rather than the 37 an
+earlier draft claimed.
 
-The same gap runs through the whole family, which is why the table carries both counts: every sibling
-namespace has documented resource types with no generated L1 either, so each sibling RFC has to state
-its own coverage against codegen rather than against the documentation. The module names are
-`aws-cases`, `aws-customerprofiles` and `aws-wisdom`; at this commit codegen spells the Cases
-namespace `AWS::Cases`, and every generated Cases L1 links to an `aws-resource-cases-*`
-documentation anchor.
+The sibling namespaces still carry that gap, so each sibling RFC has to state its coverage against
+codegen rather than against the documentation, and name the release it counted. The module names are
+`aws-cases`, `aws-customerprofiles` and `aws-wisdom`; codegen spells the Cases namespace
+`AWS::Cases`, and every generated Cases L1 links to an `aws-resource-cases-*` documentation anchor.
 
 ### C. Integration model reference
 
@@ -972,22 +1075,24 @@ documentation anchor.
 | Lex bot | `AWS::Connect::IntegrationAssociation`, type `LEX_BOT` | `instance.addIntegration` |
 | Lambda function | `AWS::Connect::IntegrationAssociation`, type `LAMBDA_FUNCTION` | `instance.addIntegration` |
 | Customer Profiles domain | `AWS::CustomerProfiles::Integration`, `Uri` = instance ARN | the Customer Profiles module, from its own side |
+| Phone number to contact flow | none — `AssociatePhoneNumberContactFlow` API only | open issue 10 |
 
-Customer Profiles is the exception: its association is a `AWS::CustomerProfiles` resource, so it is
-created from that module rather than this one. That asymmetry is CloudFormation's, and open issue 4 is
-where it gets hidden from the customer.
+Customer Profiles is the exception among the declarative ones: its association is a
+`AWS::CustomerProfiles` resource, so it is created from that module rather than this one. That
+asymmetry is CloudFormation's, and open issue 4 is where it gets hidden from the customer.
 
 ### D. Proposed Mixin Interfaces
 
 Shapes only — none of this is compiled yet. `Mixin` is the abstract base from `aws-cdk-lib`. Every
-mixin below rejects an empty collection at construction, and every `applyTo` reads the existing array
-and writes `[...existing, ...added]` rather than replacing it, so applying the same mixin twice adds
-twice.
+mixin below maps its typed input to the CFN shape and then writes it through `CfnPropsMixin` with
+`PropertyMergeStrategy.combine({ arrays: ArrayMergeStrategy.append() })`, so applying one twice adds
+rather than replaces. Each also rejects an empty collection at construction, and each whose
+collection has a uniqueness rule registers a `node.addValidation()` duplicate check.
 
-Nine files under `lib/mixins/`, each named after its resource, exported as
+Eight files under `lib/mixins/`, each named after its resource, exported as
 `export * as mixins from './mixins'`: `queue.ts` (2), `routing-profile.ts` (2),
 `security-profile.ts` (4), `user.ts` (1), `hours-of-operation.ts` (2), `workspace.ts` (1),
-`email-address.ts` (1), `notification.ts` (1), `predefined-attribute.ts` (1).
+`email-address.ts` (1), `predefined-attribute.ts` (1).
 
 #### Queue
 
@@ -996,20 +1101,17 @@ Nine files under `lib/mixins/`, each named after its resource, exported as
  * Adds quick connects to a queue.
  *
  * Appends to the quick connects already configured rather than replacing them.
- * Applying this mixin twice with the same quick connect adds it twice; Amazon
- * Connect Customer rejects the duplicate at deployment.
+ * Applying this mixin twice with the same quick connect fails at synthesis.
  */
 export class QueueQuickConnects extends Mixin {
   public constructor(quickConnects: IQuickConnectRef[]);
-  // supports(): CfnQueue
-  // applyTo(): appends to quickConnectArns
+  // supports(): CfnQueue — appends to quickConnectArns
 }
 
 /** Adds email addresses to a queue, beyond the one in its outbound email configuration. */
 export class QueueAdditionalEmailAddresses extends Mixin {
   public constructor(emailAddresses: IEmailAddressRef[]);
-  // supports(): CfnQueue
-  // applyTo(): appends { emailAddressArn } entries to additionalEmailAddresses
+  // supports(): CfnQueue — appends { emailAddressArn } to additionalEmailAddresses
 }
 ```
 
@@ -1018,8 +1120,8 @@ Both take reference interfaces rather than ARN strings *[awslint:props-no-arn-re
 *[awslint:props-no-cfn-types]*. "Additional" is kept against the "Concise" guideline because the word
 is load-bearing: these are additional to the outbound-config address, which is the service's own term.
 
-**Validation.** Constructor-time: reject an empty array. No apply-time or deferred validation. The
-per-queue quick-connect quota is not knowable at synthesis.
+**Validation.** Constructor-time: reject an empty array. Synth-time: reject duplicates. The per-queue
+quick-connect quota is not knowable at synthesis.
 
 #### RoutingProfile
 
@@ -1027,8 +1129,7 @@ per-queue quick-connect quota is not knowable at synthesis.
 /** Adds queues to a routing profile. Appends rather than replaces. */
 export class RoutingProfileQueues extends Mixin {
   public constructor(queues: RoutingProfileQueue[]);
-  // supports(): CfnRoutingProfile
-  // applyTo(): appends to queueConfigs
+  // supports(): CfnRoutingProfile — appends to queueConfigs
 }
 
 /** A queue in a routing profile, with the channel it serves and its routing order. */
@@ -1037,17 +1138,16 @@ export interface RoutingProfileQueue {
   readonly queue: IQueueRef;
   /** The channel this entry applies to. Maps to `queueReference.channel`. */
   readonly channel: Channel;
-  /** The order contacts from this queue are handled in. Lower is higher priority. */
+  /** The order contacts from this queue are handled in, 1 to 99. Lower is higher priority. */
   readonly priority: number;
-  /** Minimum time a contact waits in this queue before routing. Maps to `delay` (seconds). */
+  /** How long a contact waits in this queue before routing. 0 to 9999 seconds. */
   readonly delay: Duration;
 }
 
 /** Adds manual assignment queues to a routing profile. Tasks, emails and chats only. */
 export class RoutingProfileManualAssignmentQueues extends Mixin {
   public constructor(queues: RoutingProfileManualAssignmentQueue[]);
-  // supports(): CfnRoutingProfile
-  // applyTo(): appends to manualAssignmentQueueConfigs
+  // supports(): CfnRoutingProfile — appends to manualAssignmentQueueConfigs
 }
 ```
 
@@ -1059,23 +1159,33 @@ them into a required-together object instead"* — and it is the same shape as t
 groups, is flattened away into `queue` and `channel`. `delay` is a `Duration`, so no unit suffix is
 needed in the name.
 
-**Validation.** Constructor-time: reject an empty array; reject a `priority` outside the range
-Connect Customer accepts; for manual assignment, reject `Channel.VOICE`, which the console states is
-unsupported.
+**Validation.** Constructor-time: reject an empty array; reject `priority` outside 1–99 and `delay`
+outside 0–9999 seconds, both documented on `RoutingProfileQueueConfig`; for manual assignment, reject
+`Channel.VOICE`. Synth-time: reject a repeated queue/channel pair.
 
 #### SecurityProfile
 
 ```ts
-/** Adds permissions to a security profile. */
+/** Adds permissions to a security profile. Repeated permissions are de-duplicated. */
 export class SecurityProfilePermissions extends Mixin {
   public constructor(permissions: Permission[]);
   // supports(): CfnSecurityProfile — appends to permissions
 }
 
-/** Gives a security profile access to third-party applications. */
+/** Gives a security profile access to third-party applications and MCP servers. */
 export class SecurityProfileApplications extends Mixin {
   public constructor(applications: SecurityProfileApplication[]);
   // supports(): CfnSecurityProfile — appends to applications
+}
+
+/** The kind of application a security profile grants access to. */
+export class ApplicationType {
+  /** A third-party application, which supports only the `ACCESS` permission. */
+  public static readonly THIRD_PARTY_APPLICATION: ApplicationType;
+  /** An MCP server, whose permissions are tool identifiers. */
+  public static readonly MCP: ApplicationType;
+  /** Any value the service accepts that this release does not name. */
+  public static of(value: string): ApplicationType;
 }
 
 export interface SecurityProfileApplication {
@@ -1085,12 +1195,12 @@ export interface SecurityProfileApplication {
    * Permissions the agent is granted on the application. Third-party
    * applications support only `ACCESS`; MCP servers take tool identifiers.
    */
-  readonly permissions: string[];
+  readonly applicationPermissions: string[];
   /**
-   * The type of the application.
+   * The kind of application.
    * @default - the service default
    */
-  readonly applicationType?: string;
+  readonly applicationType?: ApplicationType;
 }
 
 /** Links flow modules to a security profile. */
@@ -1100,13 +1210,10 @@ export class SecurityProfileAllowedFlowModules extends Mixin {
 }
 
 export interface SecurityProfileFlowModule {
+  /** The flow module. Its id is derived from the reference's ARN. */
+  readonly flowModule: IContactFlowModuleRef;
   /**
-   * The identifier of the flow module. See open issue 7: the L1 wants an id,
-   * while `IContactFlowModuleRef` carries an ARN.
-   */
-  readonly flowModuleId: string;
-  /**
-   * The type of the flow module.
+   * The kind of flow module.
    * @default - the service default
    */
   readonly flowModuleType?: string;
@@ -1115,7 +1222,7 @@ export interface SecurityProfileFlowModule {
 /** Restricts a security profile's access by tag or by agent hierarchy. */
 export class SecurityProfileAccessControl extends Mixin {
   public constructor(props: SecurityProfileAccessControlProps);
-  // supports(): CfnSecurityProfile — appends to all three arrays independently
+  // supports(): CfnSecurityProfile
 }
 
 export interface SecurityProfileAccessControlProps {
@@ -1130,6 +1237,13 @@ export interface SecurityProfileAccessControlProps {
    */
   readonly tagRestrictedResources?: string[];
   /**
+   * The hierarchy group the profile's access is limited to. Required when
+   * `hierarchyRestrictedResources` is set. Maps to
+   * `allowedAccessControlHierarchyGroupId`.
+   * @default - no hierarchy restriction
+   */
+  readonly hierarchyGroup?: IUserHierarchyGroupRef;
+  /**
    * Resources the profile applies hierarchy restrictions to. `User` is the only
    * resource name Connect Customer currently accepts.
    * @default - no resources are hierarchy-restricted
@@ -1138,14 +1252,16 @@ export interface SecurityProfileAccessControlProps {
 }
 ```
 
-`permissions` takes the `Permission` enum-like class because the L1 JSDoc points at a
-service-maintained list that grows between CDK releases. `allowedAccessControlTags` takes a map so
-`cdk.CfnTag` stays out of the public signature. `ApplicationProperty.type` and
-`FlowModuleProperty.type` stay `string`: their JSDoc gives no value set, so no enum-like class was
-invented for them.
+`permissions` takes the `Permission` enum-like class because the service maintains a 264-value list
+that grows between CDK releases. `allowedAccessControlTags` takes a map so `cdk.CfnTag` stays out of
+the public signature. `applicationPermissions` keeps the L1's own property name, and the mixin makes
+it and `namespace` required even though the L1 leaves both optional: an application entry with
+neither configures nothing.
 
 **Validation.** Constructor-time: reject empty collections; for `SecurityProfileAccessControl`, reject
-all three props being absent, and reject any `hierarchyRestrictedResources` value other than `User`.
+all four props being absent, reject `hierarchyRestrictedResources` without `hierarchyGroup` and vice
+versa, and reject any `hierarchyRestrictedResources` value other than `User`. Apply-time: reject a
+second `hierarchyGroup`, which is a single value and cannot append.
 
 #### User
 
@@ -1162,7 +1278,7 @@ export interface UserProficiency {
   readonly attributeName: string;
   /** Value of a predefined attribute present in the instance. */
   readonly attributeValue: string;
-  /** The level of the proficiency. Valid values are 1 to 5. */
+  /** The level of the proficiency, 1 to 5. */
   readonly level: number;
 }
 ```
@@ -1170,7 +1286,7 @@ export interface UserProficiency {
 Required-together value object, same Flat exception as `RoutingProfileQueue`.
 
 **Validation.** Constructor-time: reject an empty array; reject `level` outside 1–5, which the L1
-JSDoc states exactly; reject duplicate name/value pairs within one application.
+JSDoc states exactly. Synth-time: reject a repeated name/value pair.
 
 #### HoursOfOperation
 
@@ -1179,7 +1295,7 @@ JSDoc states exactly; reject duplicate name/value pairs within one application.
 export class HoursOfOperationHierarchy extends Mixin {
   public constructor(props: HoursOfOperationHierarchyProps);
   // supports(): CfnHoursOfOperation
-  // applyTo(): appends to parentHoursOfOperations and childHoursOfOperations
+  // appends to parentHoursOfOperations and childHoursOfOperations
 }
 
 export interface HoursOfOperationHierarchyProps {
@@ -1195,49 +1311,128 @@ export class HoursOfOperationOverrides extends Mixin {
   // supports(): CfnHoursOfOperation — appends to hoursOfOperationOverrides
 }
 
+/**
+ * How often a recurring override repeats.
+ *
+ * Enum-like rather than an enum: `RecurrencePattern` describes its frequencies
+ * in prose rather than publishing a value set, so `of()` is the escape hatch
+ * for one this release does not name.
+ */
+export class RecurrenceFrequency {
+  /** Repeat every year, pairing with `byMonth`. */
+  public static readonly YEARLY: RecurrenceFrequency;
+  /** Repeat every month, pairing with `byMonthDay` or `byWeekdayOccurrence`. */
+  public static readonly MONTHLY: RecurrenceFrequency;
+  public static of(value: string): RecurrenceFrequency;
+}
+
+/** How an override classifies the dates it covers. */
+export enum HoursOfOperationOverrideType {
+  /** Replace the normal hours with the ones in `config`. */
+  STANDARD = 'STANDARD',
+  /** Open for the whole of each covered day. */
+  OPEN = 'OPEN',
+  /** Closed for the whole of each covered day. */
+  CLOSED = 'CLOSED',
+}
+
 export interface HoursOfOperationOverride {
   readonly overrideName: string;
+  /**
+   * How the override classifies the dates it covers.
+   * @default HoursOfOperationOverrideType.STANDARD
+   */
+  readonly overrideType?: HoursOfOperationOverrideType;
   /** First date the override applies, as `YYYY-MM-DD`. */
   readonly effectiveFrom: string;
   /** Last date the override applies, as `YYYY-MM-DD`. */
   readonly effectiveTill: string;
-  /** The days and times the override replaces. */
+  /**
+   * The days and times the override covers. Required for every override type:
+   * the L1's `overrideConfig` is a required property.
+   */
   readonly config: HoursOfOperationOverrideConfig[];
+  /**
+   * Repeat the override on a schedule rather than once.
+   * @default - the override applies only to the given date range
+   */
+  readonly recurrence?: HoursOfOperationRecurrence;
   /** @default - no description */
   readonly description?: string;
 }
 
-/** The days and times an override replaces, shared with `HoursOfOperationProps.config`. */
+/**
+ * The days and times an override covers.
+ *
+ * The same three fields as `HoursOfOperationProps.config`, but a distinct CFN
+ * type: the override uses `OverrideTimeSliceProperty` where the schedule uses
+ * `HoursOfOperationTimeSliceProperty`. `TimeOfDay` maps to both.
+ */
 export interface HoursOfOperationOverrideConfig {
   readonly day: Day;
   readonly startTime: TimeOfDay;
   readonly endTime: TimeOfDay;
 }
+
+/**
+ * Repeats an override on a schedule. Maps to the L1's `recurrenceConfig`,
+ * whose single `recurrencePattern` member this flattens away.
+ */
+export interface HoursOfOperationRecurrence {
+  /**
+   * How often the override repeats. The service maintains the value set, so
+   * this is an enum-like class with an `of()` escape hatch.
+   * @default - the service default
+   */
+  readonly frequency?: RecurrenceFrequency;
+  /**
+   * Repeat every nth occurrence of `frequency`.
+   * @default - the service default
+   */
+  readonly interval?: number;
+  /**
+   * Month the event occurs in, 1 to 12. Used with a yearly frequency. The
+   * service accepts only one value.
+   * @default - every month
+   */
+  readonly byMonth?: number[];
+  /**
+   * Day of the month the event occurs on, 1 to 31, or -1 for the last day.
+   * Used with a monthly or yearly frequency, and not together with
+   * `byWeekdayOccurrence`.
+   * @default - derived from the date range
+   */
+  readonly byMonthDay?: number[];
+  /**
+   * Which occurrence of a weekday within the month the event falls on. Not
+   * used together with `byMonthDay`.
+   * @default - derived from the date range
+   */
+  readonly byWeekdayOccurrence?: number[];
+}
 ```
 
-**Validation.** Constructor-time: reject empty collections; reject both `parents` and `children` being
-absent; reject `effectiveFrom` later than `effectiveTill`; reject an empty override `config`.
+**Validation.** Constructor-time: reject empty collections; reject `effectiveFrom` later than
+`effectiveTill`; reject an empty `config`; reject `byMonth` outside 1–12 and `byMonthDay` outside
+-1–31, both documented ranges; reject `byMonth` or `byMonthDay` with more than one entry, which
+`RecurrencePattern` states it does not accept; reject `byMonthDay` together with
+`byWeekdayOccurrence`, which the same page calls mutually exclusive. Synth-time, on the hierarchy
+mixin: reject a link declared from both ends.
 
 #### Single-collection mixins
 
 ```ts
 /** Associates resources with an agent workspace. */
 export class WorkspaceAssociations extends Mixin {
-  /** @param associations ARNs of resources to associate with the workspace. */
-  public constructor(associations: string[]);
-  // supports(): CfnWorkspace — appends to associations
+  /** @param associations the resources to surface in the workspace. */
+  public constructor(associations: cdk.IResource[]);
+  // supports(): CfnWorkspace — appends ARNs to associations
 }
 
 /** Adds alias addresses that deliver to one email address resource. */
 export class EmailAddressAliases extends Mixin {
   public constructor(aliases: IEmailAddressRef[]);
   // supports(): CfnEmailAddress — appends to aliasConfigurations
-}
-
-/** Adds recipients to a notification. */
-export class NotificationRecipients extends Mixin {
-  public constructor(recipients: string[]);
-  // supports(): CfnNotification — appends to recipients
 }
 
 /**
@@ -1250,4 +1445,9 @@ export class PredefinedAttributePurposes extends Mixin {
 }
 ```
 
-**Validation.** All four: reject an empty array at construction. No apply-time or deferred validation.
+`Notification.recipients` has no mixin: it was one in an earlier draft of this RFC, and changing
+`Recipients` replaces the notification rather than updating it, so recipients are part of what the
+resource is. They are a required `NotificationProps.recipients` instead.
+
+**Validation.** All three: reject an empty array at construction. No apply-time or deferred
+validation.
