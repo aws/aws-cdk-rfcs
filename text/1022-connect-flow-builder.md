@@ -162,21 +162,22 @@ Parameters that Connect Customer requires to be fixed take a plain `string`, `nu
 a `ParameterValue`, so passing a reference there is a compile error.
 
 Time limits, delays and timeouts take a `DurationValue` the same way: a fixed
-`Duration`, or a reference to a number resolved at contact time, in the unit the
-parameter's documentation gives:
+`Duration`, or a reference to a number resolved at contact time. A reference
+names the unit it holds:
 
 ```ts
 declare const end: connectflows.DisconnectParticipant;
 
 const details = new connectflows.ShowView(this, 'TakeDetails', {
   viewId: connectflows.ParameterValue.fromString('DetailView'),
-  invocationTimeLimit: connectflows.DurationValue.fromJsonPath('$.Attributes.viewTimeoutSeconds'),
+  invocationTimeLimit: connectflows.DurationValue.secondsFromJsonPath('$.Attributes.viewTimeoutSeconds'),
 });
 details.next(end);
 ```
 
-Connect Customer accepts a reference for some of these parameters and rejects it
-for others, at deployment.
+Synthesis fails if the unit isn't the one the parameter reads, which each
+parameter's documentation gives. Connect Customer accepts a reference for some of
+these parameters and rejects it for others, at deployment.
 
 #### Branching
 
@@ -354,8 +355,12 @@ for a typed builder, in the same way `iam.PolicyDocument` builds IAM policy docu
   the `Settings` block a module requires.
 - **Required errors.** Each action declares the errors Connect Customer requires it to route. Any the user doesn't
   route are rendered pointing at `next`.
-- **Values.** `ParameterValue` is a literal or a JSONPath reference, and `DurationValue` a `Duration` or a
-  JSONPath reference. Other parameters the service requires to be literal take plain types.
+- **Values.** `ParameterValue` is a literal or a JSONPath reference. Parameters the service requires to be
+  literal take plain types. Time limits are the exception: all of them take a `DurationValue`, a `Duration` or a
+  JSONPath reference that names its unit (`secondsFromJsonPath`, `millisecondsFromJsonPath`,
+  `minutesFromJsonPath`), checked against the unit the parameter reads. 13 of the 22 accept a reference today;
+  typing all of them alike means one that starts accepting a reference later needs no breaking change. Each of the
+  other 9 documents that Connect Customer currently rejects a reference.
 - **jsii-friendly API.** Mutually exclusive options are factory classes, parameters that are only valid together
   are grouped in one struct, and there are no union types.
 - **Minimal validation.** The module checks only what the service can't see (see *What this library checks*).
@@ -422,9 +427,9 @@ No. This is a new module and changes no existing API.
 - Users still configure the L1 resource (instance, name, type, tags) themselves.
 - The module lags the service. New actions and parameters need a CDK release.
 - Feature-gated actions and parameters fail at deployment on instances without the feature.
-- Every time limit, delay and timeout accepts a reference, including those where Connect Customer requires a fixed
-  value. Passing one there fails at deployment rather than at compile time, which keeps the API uniform and
-  leaves the service as the authority.
+- A reference passed to one of the 9 time limits that Connect Customer requires to be fixed fails at deployment,
+  not at compile time. This is the price of keeping those parameters forward-compatible; their documentation says
+  so.
 
 ### What is the high-level project plan?
 
