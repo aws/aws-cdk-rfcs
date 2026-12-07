@@ -263,12 +263,15 @@ document:
   conditions, or an action with no `next`;
 - a JSONPath reference that doesn't start with `$.`.
 - a combined condition in a shape Connect Customer rejects, such as a mix of simple and combined conditions,
-  because which form is sent is decided by this library rather than by you.
+  because which form is sent is decided by this library rather than by you;
+- a flow over the size limits below, because Connect Customer rejects it with an empty error message.
 
 #### Limits
 
 Connect Customer limits a flow to 250 actions and its content to 524,288 characters, and rejects a flow that exceeds
-either. Splitting logic into flow modules is the usual way to stay under the limits.
+either with an empty error message. Synthesis fails instead, naming the limit. The length is checked when the content
+contains no values that resolve later, such as the ARN of a resource in the same app. Splitting logic into flow
+modules is the usual way to stay under the limits.
 
 ---
 
@@ -486,7 +489,9 @@ Every check the module makes, by error code. Anything not listed is left to Conn
 | A transition the action needs is missing | `ActionMissingNext`, `LoopMissingBranch`, `AuthenticateParticipantMissingBranch`, `OutboundCallStatusMissingBranch`, `SegmentMembershipMissingBranch`, `VoiceIdMissingBranch`, `CompareWithoutConditions`, `CheckMetricDataWithoutConditions`, `InvokeFlowModuleWithoutTransitions`, `EmptyFlowModuleTransitionName` |
 | A reference that would be read as literal text | `InvalidJsonPath`, `ConditionSubjectNotJsonPath` |
 | A combined condition in a shape the API can't render correctly | `CombinedConditionCount`, `CombinedConditionWithoutSubject`, `NestedCombinedCondition`, `CompareMixedConditions`, `CompareConditionWithSubject`, `CompareCombinedWithComparisonValue`, `CompareWithoutComparisonValue`, `TooManyCombinedConditions` |
+| A flow over Connect Customer's size limits | `TooManyActions`, `FlowContentTooLong` |
 
-The last row is the one place the module checks a service rule directly. Whether a condition names its own
+The last two rows are the places the module checks a service rule directly. Whether a condition names its own
 subject, and whether `comparisonValue` is sent, are decided by this API rather than by the user's JSON, so the
-module checks that the combination it renders is one Connect Customer accepts.
+module checks that the combination it renders is one Connect Customer accepts. The size limits are checked because the service
+reports an oversized flow with an empty error message.
