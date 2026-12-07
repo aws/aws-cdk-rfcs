@@ -206,19 +206,45 @@ Grants are Facade classes exposed as a readonly property rather than methods on 
 interface *[awslint:no-grants]*, which is what lets the same grant work against an L1 `CfnInstance`
 as against the L2. Each method names a customer intent, not a wildcard: there is no `grants.all()`.
 Each one also names a single API rather than a channel-ambiguous verb, because starting a contact is
-three separate actions:
+four separate actions with four different resource requirements.
 
-| Method | IAM actions | Resource |
-| --- | --- | --- |
-| `InstanceGrants.startOutboundVoiceContact` | `connect:StartOutboundVoiceContact` | the instance ARN and `<instanceArn>/contact/*` |
-| `InstanceGrants.startOutboundChatContact` | `connect:StartChatContact` | same |
-| `InstanceGrants.startOutboundEmailContact` | `connect:StartOutboundEmailContact` | same |
-| `InstanceGrants.manageContactAttributes` | `connect:UpdateContactAttributes`, `connect:GetContactAttributes` | `<instanceArn>/contact/*` |
-| `InstanceGrants.describe` | `connect:DescribeInstance`, `connect:ListInstanceAttributes` | the instance ARN |
-| `QueueGrants.read` | `connect:DescribeQueue`, `connect:ListQueues` | the queue ARN |
+The resource column below was built one action at a time from the
+[Service Authorization Reference for Amazon Connect](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonconnect.html),
+read on 2026-12-07. A resource type marked `*` is required by the action; one without is optional.
+`<instance>` is `arn:${Partition}:connect:${Region}:${Account}:instance/${InstanceId}`.
 
-The full method-to-action table for every construct is part of the implementation PR, not this RFC;
-the shape above is what the API Bar Raiser is signing off.
+| Method | IAM action | Resource types in the reference | Resource the grant emits |
+| --- | --- | --- | --- |
+| `InstanceGrants.startOutboundVoiceContact` | `connect:StartOutboundVoiceContact` | none | `*` |
+| `InstanceGrants.startChatContact` | `connect:StartChatContact` | `contact-flow*`, `contact` | `<instance>/contact-flow/*`, or the given flows |
+| `InstanceGrants.startOutboundChatContact` | `connect:StartOutboundChatContact` | `contact-flow*`, `instance*`, `contact`, `phone-number` | `<instance>`, plus `<instance>/contact-flow/*` or the given flows |
+| `InstanceGrants.startOutboundEmailContact` | `connect:StartOutboundEmailContact` | `contact-flow` | `<instance>/contact-flow/*`, or the given flows |
+| `InstanceGrants.manageContactAttributes` | `connect:UpdateContactAttributes`, `connect:GetContactAttributes` | `contact*` | `<instance>/contact/*` |
+| `InstanceGrants.describe` | `connect:DescribeInstance`, `connect:ListInstanceAttributes` | `instance*` | `<instance>` |
+| `QueueGrants.read` | `connect:DescribeQueue` | `queue*` | the queue ARN |
+| `QueueGrants.read` | `connect:ListQueues` | `wildcard-queue*` | `<instance>/queue/*` |
+
+Three rows deserve a reader's attention.
+
+- **`startOutboundVoiceContact` cannot be scoped.** The reference lists no resource type and no
+  condition key for `StartOutboundVoiceContact`, so the only statement that authorizes it is
+  `Resource: "*"`. The grant reaches every instance in the account, not just the one it is called on.
+  The method stays, because starting an outbound call is the most common thing a Lambda behind
+  Connect Customer does, and its JSDoc says in its first sentence that it is account-wide. Open
+  issue 11 tracks it.
+- **Chat is two actions, not one.** `StartChatContact` starts a chat a customer initiates — a website
+  widget's backend — and `StartOutboundChatContact` starts one the contact centre initiates. Each
+  gets its own method. Both are authorized against a **contact flow**, not against the instance, so
+  `startChatContact`, `startOutboundChatContact` and `startOutboundEmailContact` take an optional
+  `contactFlows?: IContactFlowRef[]` and default to every flow in the instance.
+- **`QueueGrants.read` emits two statements.** `DescribeQueue` is authorized against the queue's own
+  ARN; `ListQueues` is authorized only against the `wildcard-queue` resource,
+  `<instance>/queue/*`, so a statement scoped to one queue's ARN would not authorize it. Listing is
+  instance-wide by construction, and the grant says so.
+
+The full method-to-action table for every construct is part of the implementation PR, not this RFC,
+and each row of it is built from the reference the same way. The shape above is what the API Bar
+Raiser is signing off.
 
 #### Metrics
 
@@ -521,34 +547,71 @@ fails at synthesis.
 Replaces the normal hours for a date range, such as a public holiday.
 
 ```ts
-// Applied to L1:
+// Applied to L1: closed all day on the fourth Thursday of every November.
 new connectlib.CfnHoursOfOperation(this, 'L1Hours', { /* required props */ })
   .with(new connect.mixins.HoursOfOperationOverrides([{
-    overrideName: 'ThanksgivingClosure',
+    overrideName: 'Thanksgiving',
     overrideType: connect.HoursOfOperationOverrideType.CLOSED,
-    effectiveFrom: '2027-11-25',
-    effectiveTill: '2027-11-25',
+    effectiveFrom: '2027-01-01',
+    effectiveTill: '2031-12-31',
     config: [{
       day: connect.Day.THURSDAY,
-      startTime: connect.TimeOfDay.of(0, 0),
-      endTime: connect.TimeOfDay.of(23, 59),
+      startTime: connect.TimeOfDay.MIDNIGHT,
+      endTime: connect.TimeOfDay.MIDNIGHT,
     }],
+    recurrence: {
+      frequency: connect.RecurrenceFrequency.YEARLY,
+      byMonth: [11],
+      byWeekdayOccurrence: [4],
+    },
   }]));
 
-// Applied to L2:
+// Applied to L2: open until 13:00 on Christmas Eve 2027 only.
 new connect.HoursOfOperation(this, 'Hours', { /* ... */ })
-  .with(new connect.mixins.HoursOfOperationOverrides([{ /* as above */ }]));
+  .with(new connect.mixins.HoursOfOperationOverrides([{
+    overrideName: 'ChristmasEve2027',
+    effectiveFrom: '2027-12-24',
+    effectiveTill: '2027-12-24',
+    config: [{
+      day: connect.Day.FRIDAY,
+      startTime: connect.TimeOfDay.of(8, 0),
+      endTime: connect.TimeOfDay.of(13, 0),
+    }],
+  }]));
 ```
 
-`overrideType` is what makes the intent explicit, and it is the field an earlier draft of this RFC
-omitted entirely. `AWS::Connect::HoursOfOperation` documents `OverrideType` with valid values
-`STANDARD | OPEN | CLOSED`, though the generated JSDoc publishes no value set, so the L2 supplies the
-enum. Without it, a closure has to be written as a `STANDARD` override, and writing one from `00:00`
-to `00:00` means midnight to midnight, which reads as open all day — the opposite of the intent.
+The three override types differ in more than their names, and the difference decides which one a
+holiday needs. The behaviour below was read from Connect Customer's override evaluation, not
+inferred from field names.
 
-`config` stays **required** because the L1's `overrideConfig` is required, even for `CLOSED`: the
-resource wants the time range the override covers regardless of how it is classified. An override
-that repeats takes `recurrence` as well.
+| Type | What `config` means | Recurrence |
+| --- | --- | --- |
+| `STANDARD` (the default) | The hours the contact centre **is open** on the covered dates. A covered date whose weekday has no `config` entry is closed all day | **Forbidden.** A one-off override |
+| `OPEN` | Hours **added** to the day's regular hours | **Required** |
+| `CLOSED` | Hours **removed** from the day's regular hours. A whole-day closure is the case where the range is the full day | **Required** |
+
+So `OPEN` and `CLOSED` are recurring overrides only, which is what the API reference means by
+"whether the override will be defined as a standard or as a recurring event." The service rejects an
+`OPEN` or `CLOSED` override with no recurrence at create time, and a `STANDARD` one that carries a
+recurrence. An earlier draft of this RFC had a one-off `CLOSED` Thanksgiving with no recurrence,
+which the service would have refused. A one-off closure is a `STANDARD` override with an **empty**
+`config`: `CreateHoursOfOperationOverride` allows zero entries, and an override with no ranges is
+closed for every date it covers. A recurring closure is `CLOSED`, as above. An `OPEN` or `CLOSED`
+override with an empty `config` is the opposite case: the service accepts it and then never applies
+it, so the mixin rejects it.
+
+**Midnight is `00:00` at both ends, and `00:00`–`00:00` is the whole day.** `OverrideTimeSlice.Hours`
+accepts 0 to 23, so there is no `24:00`, and an end time is exclusive except that an end of `00:00`
+means end of day. A range from `00:00` to `23:59` therefore leaves the last minute out: as a `CLOSED`
+range it leaves the centre open from 23:59 to midnight on any day whose regular hours reach
+midnight. `TimeOfDay.MIDNIGHT` names `00:00`, and the mixin rejects a range whose start equals its end
+unless both are midnight, because the service silently drops such a range rather than rejecting it.
+This is the same rule the admin guide states for regular hours: "To specify midnight, enter
+12:00AM."
+
+`config` stays required for every type because the L1's `overrideConfig` is required, but it may be
+empty for `STANDARD`. For `CLOSED` it is the closed range; for `OPEN` the added range; for `STANDARD`
+the open hours, and none means closed.
 
 ### WorkspaceAssociations
 
@@ -776,16 +839,26 @@ phone number is a claimed external identifier that may not be reclaimable, and a
 
 **Props take reference interfaces, and the L1s are inconsistent about it.** `QueueProps.instance` is
 typed `IInstanceRef`, not `IInstance` and not `string` *[awslint:prefer-ref-interface]*. On its own
-that is only consistency with the L1, which already accepts a reference: at 2.278.0, 12 of the 39
-generated props interfaces type `instanceArn` as `connectRefs.IInstanceRef | string` —
-`ContactFlow`, `ContactFlowModule`, `EvaluationForm`, `HoursOfOperation`, `InstanceStorageConfig`,
-`Prompt`, `Queue`, `QuickConnect`, `RoutingProfile`, `SecurityProfile`, `UserHierarchyGroup`,
-`View`. Fifteen more type it as a plain `string` — including `User`, `Workspace`, `EmailAddress`,
-`Notification`, `PredefinedAttribute`, `Rule` and `AgentStatus` — and twelve take no instance at all.
-Worse, the plain-string ones are named `instanceId` on some resources and `instanceArn` on others
-while several of the `instanceId` fields in fact want the ARN; `IntegrationAssociation.InstanceId` is
-one. The value the L2 adds here is uniformity: every construct in the module takes
-`instance: IInstanceRef`, so a customer never meets the mismatch.
+that is only consistency with the L1s that already accept a reference. Counted at 2.278.0, the 39
+generated props interfaces split four ways, and the field is not even named consistently:
+
+| How the instance is taken | Count | Resources |
+| --- | --- | --- |
+| `instanceArn: IInstanceRef \| string` | 12 | `ContactFlow`, `ContactFlowModule`, `EvaluationForm`, `HoursOfOperation`, `InstanceStorageConfig`, `Prompt`, `Queue`, `QuickConnect`, `RoutingProfile`, `SecurityProfile`, `UserHierarchyGroup`, `View` |
+| `instanceId: IInstanceRef \| string` | 3 | `ApprovedOrigin`, `IntegrationAssociation`, `SecurityKey` |
+| plain `string` | 18 | `instanceArn` on `AgentStatus`, `DataTable`, `DataTableAttribute`, `DataTableRecord`, `EmailAddress`, `Metric`, `Notification`, `PredefinedAttribute`, `Rule`, `TaskTemplate`, `TestCase`, `TrafficDistributionGroup`, `User`, `UserHierarchyStructure`, `Workspace`; `instanceId` on `DataLakeAssociation`, `UseCase`, `Vocabulary` |
+| no instance field | 6 | `Instance`, the four `*Version` and `*Alias` types, and `PhoneNumber` |
+
+That is 15 that accept a reference and 18 that do not. `PhoneNumber` is listed apart because its
+`targetArn` is a plain string that takes an instance **or** a traffic distribution group ARN, so it
+is an instance field only some of the time.
+
+The three reference-typed `instanceId` fields are named for an id and documented as "the Amazon
+Resource Name (ARN) of the instance", so their name and their content disagree. The three plain
+`instanceId` fields are documented as "the identifier of the Amazon Connect instance", which does not
+say which form it wants; the implementation has to settle each one against the resource handler. The
+value the L2 adds here is uniformity: every construct in the module takes `instance: IInstanceRef`,
+and resolves the ARN or the id from it per resource, so a customer never meets the mismatch.
 
 **Enum-like classes where the service's value set is open.** `Permission`, `Channel` and
 `IntegrationType` are enum-like classes with static members and an `of()` escape hatch; Connect
@@ -797,11 +870,21 @@ interfaces *[awslint:no-grants]*.
 ```ts
 class InstanceGrants {
   static fromInstance(instance: IInstanceRef): InstanceGrants;
+  /** Account-wide: `StartOutboundVoiceContact` supports no resource-level scoping. */
   startOutboundVoiceContact(grantee: iam.IGrantable): iam.Grant;
-  startOutboundChatContact(grantee: iam.IGrantable): iam.Grant;
-  startOutboundEmailContact(grantee: iam.IGrantable): iam.Grant;
+  startChatContact(grantee: iam.IGrantable, options?: ContactFlowGrantOptions): iam.Grant;
+  startOutboundChatContact(grantee: iam.IGrantable, options?: ContactFlowGrantOptions): iam.Grant;
+  startOutboundEmailContact(grantee: iam.IGrantable, options?: ContactFlowGrantOptions): iam.Grant;
   manageContactAttributes(grantee: iam.IGrantable): iam.Grant;
   describe(grantee: iam.IGrantable): iam.Grant;
+}
+
+interface ContactFlowGrantOptions {
+  /**
+   * The flows the grantee may start contacts in.
+   * @default - every contact flow in the instance
+   */
+  readonly contactFlows?: IContactFlowRef[];
 }
 ```
 
@@ -812,6 +895,12 @@ Produced by the `mixin-analysis` procedure against the
 then recounted against 2.278.0. All **250** L1 properties across the 39 resources are accounted for:
 18 owned by hand-written mixins, 27 tag properties, 191 pass-through, 5 required arrays, 5
 channel-keyed arrays and 4 resource-constituting collections.
+
+The count is 250 for the generated L1s that ship in 2.278.0, which were built from
+`@aws-cdk/aws-service-spec` 0.1.234. The spec has since moved on: 0.1.240 lists **251**, because it
+adds `PreEvaluationFilters` to `AWS::Connect::Rule`. That property is a nested object, not a
+collection, so it lands in pass-through and changes no building block; it will appear in the first
+`aws-cdk-lib` release built from the newer spec.
 
 The dividing line is **typed input and validation**, not merge behaviour. A property whose L2 shape is
 the L1 shape goes through `CfnPropsMixin` in glue code, which is the exclusion the guidelines state:
@@ -831,7 +920,7 @@ values, with a documented limit to enforce, earns a hand-written mixin.
 | Security profile access control | Mixin (hand-written) | Four properties, one concept; takes `IUserHierarchyGroupRef`; rejects a hierarchy restriction with no group |
 | User proficiencies | Mixin (hand-written) | Validates `level` 1–5; duplicate name/value check |
 | Hours of operation hierarchy | Mixin (hand-written) | Takes `IHoursOfOperationRef`; two properties, one concept; rejects a link declared from both ends |
-| Hours of operation overrides | Mixin (hand-written) | Couples `overrideType` to whether `config` is allowed; validates the date range |
+| Hours of operation overrides | Mixin (hand-written) | Couples `overrideType` to whether `recurrence` is required or forbidden and whether `config` may be empty; validates the date range |
 | Workspace associations | Mixin (hand-written) | Takes construct references rather than ARN strings |
 | Email address aliases | Mixin (hand-written) | Takes `IEmailAddressRef` |
 | Predefined attribute purposes | Mixin (hand-written) | Appends to an open-ended string collection the L2 does not otherwise surface |
@@ -874,9 +963,10 @@ reads wrong. `SecurityProfileAccessControl` owns `allowedAccessControlTags`, `ta
 `hierarchyRestrictedResources` and `allowedAccessControlHierarchyGroupId`;
 `HoursOfOperationHierarchy` owns `parentHoursOfOperations` and `childHoursOfOperations`; and
 `HoursOfOperationOverrides` owns `hoursOfOperationOverrides` with `overrideType` governing whether
-`config` is legal. In each case the service documentation treats the group as one concept, and
-splitting them would make a customer apply several objects to express one intent — or, for the
-override type, allow a combination the service rejects.
+`recurrence` is required or forbidden and whether `config` may be empty. In each case the service
+treats the group as one concept, and splitting them would make a customer apply several objects to
+express one intent — or, for the override type, allow a combination the service rejects or, worse,
+accepts and then never applies.
 
 `GranularAccessControlConfiguration`, which carries data-table access permissions, is a
 pass-through L2 prop rather than part of the access-control mixin: it is a nested object, not a
@@ -1017,6 +1107,13 @@ The Connect Customer team owns the module. When the namespace gains a resource t
     number and targets an instance or a traffic distribution group, but attaching it to a contact
     flow is API-only. A custom resource would make the common case declarative at the cost of a
     Lambda in every stack that uses it.
+11. **`startOutboundVoiceContact` is account-wide.** The Service Authorization Reference lists no
+    resource type and no condition key for `connect:StartOutboundVoiceContact`, so the grant has to
+    emit `Resource: "*"`, and a Lambda granted it on one instance can place calls through every
+    instance in the account. If the action gains resource-level support, the grant narrows to the
+    instance with no API change. Until then the Bar Raiser should decide whether an account-wide
+    grant belongs on `InstanceGrants` at all, or on a separate account-level surface whose name does
+    not imply an instance scope.
 
 ## Appendix
 
@@ -1053,18 +1150,21 @@ Read from the generated L1s in `aws-cdk-lib` 2.278.0 on 2026-12-07.
 | Namespace | Resource types | Generated L1s | Covered here |
 | --- | --- | --- | --- |
 | `AWS::Connect` | 39 | 39 | **39**, including `ContactFlow` and `ContactFlowModule`, which RFC 1022 defers here |
-| `AWS::Cases` | 7 | 6 | its own RFC |
-| `AWS::CustomerProfiles` | 11 | 9 | its own RFC |
-| `AWS::Wisdom` | 14 | 12 | its own RFC |
+| `AWS::Cases` | 7 | 7 | its own RFC |
+| `AWS::CustomerProfiles` | 11 | 11 | its own RFC |
+| `AWS::Wisdom` | 14 | 14 | its own RFC |
 
-`AWS::Connect` is complete: `UseCase` and `Vocabulary` had no generated L1 as recently as the
-prototype's pinned commit and now do, which is why this module covers 39 rather than the 37 an
-earlier draft claimed.
+Every namespace in the family is complete at 2.278.0. `UseCase` and `Vocabulary` had no generated L1
+as recently as the prototype's pinned commit and now do, which is why this module covers 39 rather
+than the 37 an earlier draft claimed. An earlier draft also reported gaps in the sibling namespaces;
+those counts came from an older checkout and were wrong for this release. `AWS::Cases::RelatedItem`,
+`AWS::CustomerProfiles::RecommenderFilter`, `RecommenderSchema`, and `AWS::Wisdom::Content` and
+`ContentAssociation` all have generated L1s.
 
-The sibling namespaces still carry that gap, so each sibling RFC has to state its coverage against
-codegen rather than against the documentation, and name the release it counted. The module names are
-`aws-cases`, `aws-customerprofiles` and `aws-wisdom`; codegen spells the Cases namespace
-`AWS::Cases`, and every generated Cases L1 links to an `aws-resource-cases-*` documentation anchor.
+The lesson for the sibling RFCs is to name the release they counted, because the gap closes between
+releases. The module names are `aws-cases`, `aws-customerprofiles` and `aws-wisdom`; codegen spells
+the Cases namespace `AWS::Cases`, and every generated Cases L1 links to an `aws-resource-cases-*`
+documentation anchor.
 
 ### C. Integration model reference
 
@@ -1314,32 +1414,48 @@ export class HoursOfOperationOverrides extends Mixin {
 /**
  * How often a recurring override repeats.
  *
- * Enum-like rather than an enum: `RecurrencePattern` describes its frequencies
- * in prose rather than publishing a value set, so `of()` is the escape hatch
- * for one this release does not name.
+ * A plain enum: the CloudFormation schema lists `WEEKLY | MONTHLY | YEARLY` as
+ * the allowed values, so the set is closed.
  */
-export class RecurrenceFrequency {
-  /** Repeat every year, pairing with `byMonth`. */
-  public static readonly YEARLY: RecurrenceFrequency;
+export enum RecurrenceFrequency {
+  /** Repeat every week, on the weekdays named in `config`. */
+  WEEKLY = 'WEEKLY',
   /** Repeat every month, pairing with `byMonthDay` or `byWeekdayOccurrence`. */
-  public static readonly MONTHLY: RecurrenceFrequency;
-  public static of(value: string): RecurrenceFrequency;
+  MONTHLY = 'MONTHLY',
+  /** Repeat every year, pairing with `byMonth`. */
+  YEARLY = 'YEARLY',
 }
 
-/** How an override classifies the dates it covers. */
+/**
+ * How an override changes the schedule for the dates it covers.
+ *
+ * A plain enum: the CloudFormation schema lists `STANDARD | OPEN | CLOSED` as
+ * the allowed values, so the set is closed.
+ */
 export enum HoursOfOperationOverrideType {
-  /** Replace the normal hours with the ones in `config`. */
+  /**
+   * A one-off override. `config` is the complete set of open hours for each
+   * covered date, and a covered date with no `config` entry for its weekday is
+   * closed. Takes no `recurrence`.
+   */
   STANDARD = 'STANDARD',
-  /** Open for the whole of each covered day. */
+  /**
+   * A recurring override that adds the `config` ranges to the regular hours.
+   * Requires `recurrence`.
+   */
   OPEN = 'OPEN',
-  /** Closed for the whole of each covered day. */
+  /**
+   * A recurring override that removes the `config` ranges from the regular
+   * hours. A range of `00:00` to `00:00` closes the whole day. Requires
+   * `recurrence`.
+   */
   CLOSED = 'CLOSED',
 }
 
 export interface HoursOfOperationOverride {
   readonly overrideName: string;
   /**
-   * How the override classifies the dates it covers.
+   * How the override changes the schedule.
    * @default HoursOfOperationOverrideType.STANDARD
    */
   readonly overrideType?: HoursOfOperationOverrideType;
@@ -1348,13 +1464,15 @@ export interface HoursOfOperationOverride {
   /** Last date the override applies, as `YYYY-MM-DD`. */
   readonly effectiveTill: string;
   /**
-   * The days and times the override covers. Required for every override type:
-   * the L1's `overrideConfig` is a required property.
+   * The ranges the override applies to, per weekday. Required because the
+   * L1's `overrideConfig` is, but may be empty for `STANDARD`, which closes
+   * every covered date.
    */
   readonly config: HoursOfOperationOverrideConfig[];
   /**
-   * Repeat the override on a schedule rather than once.
-   * @default - the override applies only to the given date range
+   * When a recurring override repeats. Required for `OPEN` and `CLOSED`,
+   * rejected for `STANDARD`.
+   * @default - none, which is only valid for `STANDARD`
    */
   readonly recurrence?: HoursOfOperationRecurrence;
   /** @default - no description */
@@ -1380,8 +1498,7 @@ export interface HoursOfOperationOverrideConfig {
  */
 export interface HoursOfOperationRecurrence {
   /**
-   * How often the override repeats. The service maintains the value set, so
-   * this is an enum-like class with an `of()` escape hatch.
+   * How often the override repeats.
    * @default - the service default
    */
   readonly frequency?: RecurrenceFrequency;
@@ -1412,12 +1529,22 @@ export interface HoursOfOperationRecurrence {
 }
 ```
 
-**Validation.** Constructor-time: reject empty collections; reject `effectiveFrom` later than
-`effectiveTill`; reject an empty `config`; reject `byMonth` outside 1–12 and `byMonthDay` outside
--1–31, both documented ranges; reject `byMonth` or `byMonthDay` with more than one entry, which
-`RecurrencePattern` states it does not accept; reject `byMonthDay` together with
-`byWeekdayOccurrence`, which the same page calls mutually exclusive. Synth-time, on the hierarchy
-mixin: reject a link declared from both ends.
+**Validation.** Constructor-time:
+
+- reject an empty overrides collection, and `effectiveFrom` later than `effectiveTill`;
+- reject `OPEN` or `CLOSED` without `recurrence`, and `STANDARD` with one — the service refuses both
+  at create;
+- reject an empty `config` for `OPEN` or `CLOSED` — the service accepts it and never applies it;
+- reject a range whose start equals its end unless both are `00:00`, which the service drops
+  silently;
+- reject `byMonth` outside 1–12 and `byMonthDay` outside -1–31, both documented ranges; reject
+  `byMonth` or `byMonthDay` with more than one entry, which `RecurrencePattern` states it does not
+  accept; and reject `byMonthDay` together with `byWeekdayOccurrence`, which the same page calls
+  mutually exclusive.
+
+Synth-time: reject more than 50 overrides on one hours of operation, the service quota the admin
+guide calls not adjustable, and reject two `STANDARD` overrides with overlapping date ranges, which
+the service rejects at create. On the hierarchy mixin: reject a link declared from both ends.
 
 #### Single-collection mixins
 
