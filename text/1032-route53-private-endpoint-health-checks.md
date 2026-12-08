@@ -281,7 +281,8 @@ in the *Amazon Route 53 Developer Guide*.
 
 Adding `healthCheckSource` to an existing health check, or removing it, replaces the
 health check: CloudFormation deletes it and creates a new one with a new ID. Changing
-`healthCheckSource` from one source to another updates the health check in place.
+`healthCheckSource` from one source to another source in the same AWS Region updates
+the health check in place. You can't change it to a source in a different Region.
 
 ##### Updating a health check source
 
