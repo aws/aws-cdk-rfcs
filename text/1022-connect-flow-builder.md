@@ -374,7 +374,7 @@ for a typed builder, in the same way `iam.PolicyDocument` builds IAM policy docu
 flow logs. `SendSMS` breaks the CDK convention of PascalCase acronyms (`SendSms`). We keep the service's name for
 consistency across all 82 actions.
 
-**Prototype.** The module is implemented in an `aws/aws-cdk` checkout. jsii build, eslint, awslint and rosetta
+**Prototype.** The module is implemented in a draft pull request, aws/aws-cdk#40036. jsii build, eslint, awslint and rosetta
 strict are clean, and there are 348 unit tests and an integration test. Every action was validated against the
 live `CreateContactFlow` API on a real instance during development, including the rendered output of combined
 conditions.
