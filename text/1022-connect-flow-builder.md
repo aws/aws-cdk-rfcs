@@ -50,7 +50,7 @@ new connect.CfnContactFlow(this, 'InboundFlow', {
   instanceArn: instance.attrArn,
   name: 'inbound',
   type: 'CONTACT_FLOW',
-  content: connectflows.FlowContent.forFlow(greeting).render(this),
+  content: connectflows.FlowContent.forFlow(greeting).render(),
 });
 ```
 
@@ -60,6 +60,14 @@ set on `CfnContactFlow` as usual.
 
 A flow you already have as flow language, for example one exported from the flow designer, needs no builder:
 pass the JSON string to `content` directly.
+
+#### Viewing and editing a deployed flow
+
+A flow deployed this way can be opened in the flow designer. The library doesn't write the designer's layout
+metadata, so the blocks may open on top of each other; use the designer's **Auto arrange** button to lay them out.
+
+The CDK app owns the flow. An edit saved in the flow designer is overwritten, without warning, the next time the
+stack is deployed, so make changes in code.
 
 #### Flow modules
 
@@ -73,7 +81,7 @@ declare const start: connectflows.NonTerminalAction;
 new connect.CfnContactFlowModule(this, 'AuthModule', {
   instanceArn: instance.attrArn,
   name: 'authenticate-caller',
-  content: connectflows.FlowContent.forModule(start).render(this),
+  content: connectflows.FlowContent.forModule(start).render(),
 });
 ```
 
@@ -103,9 +111,11 @@ const message = new connectflows.MessageParticipant(this, 'Message', {
 message.next(end);
 ```
 
-An action's identifier is its name in the flow language and in Connect Customer's flow logs. By default a unique
-identifier is generated from the construct path. To keep a name of your own, for example one carried over from a
-flow built in the flow designer, set `identifier`:
+An action's identifier is its name in the flow language and in Connect Customer's flow logs. By default it is the
+construct id, so it stays the same when the construct moves to another scope; characters Connect Customer doesn't
+accept in an identifier are dropped. Two actions in one flow with the same construct id fail at synthesis, and one
+of them needs an `identifier`. Set `identifier` too for a name of your own, for example one carried over from a
+flow built in the flow designer, or for an action you refer to in log queries or alarms:
 
 ```ts
 new connectflows.MessageParticipant(this, 'Greeting', {
@@ -250,28 +260,41 @@ with the same names in camelCase.
 
 #### What this library checks
 
-Connect Customer validates a flow when it is created, and it is the authority on what a valid flow is. This library
-doesn't re-check the values you pass. A duration outside the service's range, percentages that add up to more than
-100, or two properties the service doesn't accept together all reach Connect Customer and are rejected at deployment.
+Connect Customer validates a flow when it is created, and it is the authority on what a valid flow is. This
+library follows three rules about what it checks before that:
 
-The library checks only the mistakes the service can't see, because a flow containing them still renders as a valid
-document:
+- **Errors** for mistakes the service can't see, or that follow from what a parameter means and so can never become
+  valid.
+- **Warnings** you can acknowledge, for a current service limit the library knows about (the number of actions in
+  a flow), and for an action no flow reaches, which would otherwise be left out of the content without notice.
+- **Nothing** for everything else. Ranges, formats, combinations the service rejects, feature-gated parameters,
+  and which actions a flow type or flow module may contain all reach Connect Customer and are rejected there, at
+  deployment time. The service's rules change without a CDK
+  release, so a copy of them here would drift.
 
-- a builder call that would silently overwrite an earlier one: `next` called twice on the same action, the same
-  error or branch routed twice, or two actions with the same identifier;
+Values that resolve later, such as JSONPath references and tokens, are never checked.
+
+Synthesis fails for:
+
+- a builder call that would silently overwrite an earlier one: `next` twice on the same action, the same error or
+  branch routed twice, or two actions with the same identifier;
 - an action with a missing transition: a `Loop` with only one of its two branches, a `Compare` with no
   conditions, or an action with no `next`;
-- a JSONPath reference that doesn't start with `$.`.
+- a JSONPath reference that doesn't start with `$.`;
 - a combined condition in a shape Connect Customer rejects, such as a mix of simple and combined conditions,
   because which form is sent is decided by this library rather than by you;
-- a flow over the size limits below, because Connect Customer rejects it with an empty error message.
+- a reference whose unit isn't the one its time limit reads;
+- a value that can't be right whatever the service does: percentages adding up to more than 100, a negative or
+  fractional count, a DTMF key other than `0`-`9`, `*` and `#`, or a required collection (tags, attributes,
+  messages, routing steps) passed empty.
 
 #### Limits
 
-Connect Customer limits a flow to 250 actions and its content to 524,288 characters, and rejects a flow that exceeds
-either with an empty error message. Synthesis fails instead, naming the limit. The length is checked when the content
-contains no values that resolve later, such as the ARN of a resource in the same app. Splitting logic into flow
-modules is the usual way to stay under the limits.
+Connect Customer limits a flow to 250 actions, and rejects a larger one with an empty error message. Synthesis
+warns about a flow over that limit, on its start action, and the warning can be acknowledged if the limit has been
+raised. Through CloudFormation, a flow's content is limited to 256,000 characters; that limit is part of the
+resource's schema, which CDK's template validation already checks. Splitting logic into flow modules is the usual
+way to stay under the limits.
 
 ---
 
@@ -348,12 +371,12 @@ for a typed builder, in the same way `iam.PolicyDocument` builds IAM policy docu
 ### What is the technical solution (design) of this feature?
 
 - **Actions are constructs.** Each flow-language action type has a construct class of the same name. Identifiers
-  come from the construct path, or from the optional `identifier` prop.
+  default to the construct id, or come from the optional `identifier` prop.
 - **The flow is a graph.** `NonTerminalAction` holds the default transition (`next`), error transitions
   (`addErrorTransition`) and condition transitions, exposed through per-action branch methods (`when`,
   `whenDtmf`, ...). Terminal actions have no transitions.
 - **Rendering.** `FlowContent.forFlow(start)` / `forModule(start)` walks the graph breadth-first from the start
-  action, collects each reachable action once, and serializes the flow language document. `render(scope)` returns
+  action, collects each reachable action once, and serializes the flow language document. `render()` returns
   it as a string token resolved at synthesis, so transitions added later are included. Module content also gets
   the `Settings` block a module requires.
 - **Required errors.** Each action declares the errors Connect Customer requires it to route. Any the user doesn't
@@ -366,8 +389,9 @@ for a typed builder, in the same way `iam.PolicyDocument` builds IAM policy docu
   other 9 documents that Connect Customer currently rejects a reference.
 - **jsii-friendly API.** Mutually exclusive options are factory classes, parameters that are only valid together
   are grouped in one struct, and there are no union types.
-- **Minimal validation.** The module checks only what the service can't see (see *What this library checks*).
-  Ranges, formats and combinations are left to Connect Customer, which is the authority and changes over time.
+- **Validation in three tiers.** Errors for what the service can't see and for values that follow from a
+  parameter's meaning; an acknowledgeable warning for the action limit; nothing for the service's own ranges,
+  formats and gated rules, which change without a CDK release (see *What this library checks*).
 
 **Naming.** Classes use the flow language's action type names verbatim, for example `SendSMS` and
 `TransferParticipantToThirdParty`, so that users can match a construct to the flow language reference and to
@@ -379,30 +403,47 @@ strict are clean, and there are 348 unit tests and an integration test. Every ac
 live `CreateContactFlow` API on a real instance during development, including the rendered output of combined
 conditions.
 
-### Why do actions take resources as a `ParameterValue` rather than a construct reference?
+### How do actions refer to other resources?
 
-Parameters such as `InvokeLambdaFunction.lambdaFunction`, `TransferToFlow.contactFlow`,
-`InvokeFlowModule.flowModule`, `CheckHoursOfOperation.hoursOfOperation` and the `promptId` of message actions
-name another resource. The CDK guidelines prefer construct references (`lambda.IFunctionRef`) for these, but
-Connect Customer also accepts each of them as a reference resolved at contact time, for example a flow ARN held in a
-contact attribute. A construct reference can't express that, so these take a `ParameterValue`. A resource defined
-in the same app is passed by its ARN:
+Parameters that name another resource, such as `InvokeLambdaFunction.lambdaFunction`, `TransferToFlow.contactFlow`
+or the `promptId` of message actions, take a value class for that kind of resource. Connect Customer accepts each of
+them either as a fixed resource or as a reference resolved at contact time, for example a flow ARN held in a contact
+attribute, so a construct reference alone can't express them. Each value class offers both, plus a string escape
+hatch:
 
 ```ts
 declare const fn: lambda.IFunction;
 declare const end: connectflows.DisconnectParticipant;
 
 const lookup = new connectflows.InvokeLambdaFunction(this, 'LookUpCustomer', {
-  lambdaFunction: connectflows.ParameterValue.fromString(fn.functionArn),
+  lambdaFunction: connectflows.LambdaFunctionValue.fromFunction(fn),
+  // or LambdaFunctionValue.fromJsonPath('$.Attributes.handlerArn'), or LambdaFunctionValue.fromString('arn:aws:lambda:...')
   invocationTimeLimit: connectflows.DurationValue.of(Duration.seconds(3)),
 });
 lookup.next(end);
 ```
 
-Typed factories such as `ParameterValue.fromFunction(fn)` can be added later without breaking this API.
+| Value class | Built from |
+| --- | --- |
+| `LambdaFunctionValue` | `lambda.IFunctionRef` |
+| `ContactFlowValue` | `connect.IContactFlowRef` |
+| `FlowModuleValue` | `connect.IContactFlowModuleRef` |
+| `HoursOfOperationValue` | `connect.IHoursOfOperationRef` |
+| `QueueValue` | `connect.IQueueRef` |
+| `AgentValue` | `connect.IUserRef` |
+| `PromptValue` | `connect.IPromptRef` |
+| `ViewValue` | `connect.IViewRef` |
+| `TaskTemplateValue` | `connect.ITaskTemplateRef` |
+| `DataTableReferenceValue` | `connect.IDataTableRef` |
+| `UserPoolValue` | `cognito.IUserPoolRef` |
+| `BotAliasValue` | `lex.IBotAliasRef` |
+
+Each class is its own type, so a queue can't be passed where a function is expected. Where a parameter takes a bare
+id rather than an ARN (prompts, views, task templates and agents), the id is taken from the resource's ARN.
 
 A Lambda function must also be associated with the Connect Customer instance before a flow can invoke it. That is
-a separate resource (`CfnIntegrationAssociation`), which this module does not create.
+a separate resource (`CfnIntegrationAssociation`), which `render()` can't create because it doesn't know the
+instance.
 
 ### Is this a breaking change?
 
@@ -414,9 +455,12 @@ No. This is a new module and changes no existing API.
   instance reference, tags, grants and metrics (`ContactFlowErrors`, `ContactFlowFatalErrors`), none of which is
   needed to build content. They can be added later on top of `FlowContent`.
 - **A Mixin that sets `content`.** This is what the CDK guidelines prescribe for logic that sets an L1 property.
-  Rejected: `content` is a required L1 property that is replaced as a whole, so the Mixin form needs a placeholder
-  value that still synthesizes if `.with()` is forgotten. A value works with every L1 and escape hatch (precedent:
-  `iam.PolicyDocument`). See the *mixin analysis* appendix.
+  Not offered in the first release. `content` is a required L1 property that is replaced as a whole, so a Mixin that
+  sets it needs a placeholder value that still synthesizes if `.with()` is forgotten; a value works with every L1 and
+  escape hatch (precedent: `iam.PolicyDocument`). A Mixin would see the L1 it is applied to, so it could tell a flow
+  from a module by itself and create supporting resources, such as the integration association for each Lambda
+  function the flow invokes. The explicit `forFlow` / `forModule` choice already prevents the first mistake, and
+  managing the instance's integrations is left to users for now. See the *mixin analysis* appendix.
 - **A fluent builder** (`flow.message(...).then(...)`). Rejected: chained methods returning `this` don't work
   well in jsii languages, and the CDK guidelines discourage them.
 - **Wrapping JSON input** (`FlowContent.fromJsonString`, `fromFile`). Dropped: JSON content is passed straight to
@@ -447,10 +491,13 @@ match: new actions and parameters, and changes to existing ones.
 ### Are there any open issues that need to be addressed later?
 
 - **External invocation of modules** (`ExternalInvocationConfiguration`). Available through the L1 today.
-- **Warning about unreachable actions.** Actions the graph walk never reaches are silently left out of the
-  content.
 - **`Exists` and `KeyExists` conditions** inside combined conditions.
 - **Resource L2s**, if users ask for them.
+- **Generating the parameter layer** of the action classes from the service's internal model of the flow language,
+  through a published schema or code generated on the Amazon side, to keep parameter names and shapes in step with
+  the service. Branch methods, required errors and which parameters accept references stay hand-written.
+- **A Mixin alongside `render()`**, for example `cfnFlow.with(content.integrations())`, that could create the
+  integration association for each Lambda function as an opt-in. Adding it later is non-breaking.
 
 ## Appendix
 
@@ -476,8 +523,8 @@ mixin covers EventBridge events.
 standalone Mixin, and the closest precedent, `s3.BucketPolicyStatements`, does so for a policy document.
 `content` differs in two ways: it is a required L1 property, so a Mixin needs a placeholder value that still
 synthesizes if `.with()` is forgotten, and it is replaced as a whole rather than added to. The design follows
-`iam.PolicyDocument` instead: build the document, pass it as a value. The cost is that `render` takes a `scope`
-argument, and can't check that module content is applied to a module.
+`iam.PolicyDocument` instead: build the document, pass it as a value. The cost is that `render` can't check that
+module content is applied to a module, which the explicit `forFlow` / `forModule` choice covers instead.
 
 ### B. What is checked at synthesis
 
@@ -488,10 +535,13 @@ Every check the module makes, by error code. Anything not listed is left to Conn
 | A builder call would overwrite an earlier one | `ActionAlreadyHasNext`, `DuplicateActionIdentifier`, `DuplicateErrorTransition`, `DuplicateLoopBranch`, `DuplicateMessageInterruption`, `DuplicateOptedOutBranch`, `DuplicateOutboundCallStatusBranch`, `DuplicateSegmentMembershipBranch`, `DuplicateVoiceIdBranch`, `DuplicateFlowModuleTransition`, `DuplicateContactEventHook`, `WaitForMultipleEvents` |
 | A transition the action needs is missing | `ActionMissingNext`, `LoopMissingBranch`, `AuthenticateParticipantMissingBranch`, `OutboundCallStatusMissingBranch`, `SegmentMembershipMissingBranch`, `VoiceIdMissingBranch`, `CompareWithoutConditions`, `CheckMetricDataWithoutConditions`, `InvokeFlowModuleWithoutTransitions`, `EmptyFlowModuleTransitionName` |
 | A reference that would be read as literal text | `InvalidJsonPath`, `ConditionSubjectNotJsonPath` |
+| A reference in the wrong unit | `DurationUnitMismatch` |
 | A combined condition in a shape the API can't render correctly | `CombinedConditionCount`, `CombinedConditionWithoutSubject`, `NestedCombinedCondition`, `CompareMixedConditions`, `CompareConditionWithSubject`, `CompareCombinedWithComparisonValue`, `CompareWithoutComparisonValue`, `TooManyCombinedConditions` |
-| A flow over Connect Customer's size limits | `TooManyActions`, `FlowContentTooLong` |
+| A value that follows from a parameter's meaning | `InvalidDistributionPercentage`, `InvalidLoopCount`, `InvalidConnectionAttempts`, `InvalidParticipantInputMaximumLength`, `InvalidDtmfKey`, `InvalidInputTerminationSequence`, `TagContactWithoutTags`, `UntagContactWithoutTagKeys`, `UpdateContactAttributesWithoutAttributes`, `UpdateFlowAttributesWithoutAttributes`, `IterativeMessagesEmpty`, `EmptyRoutingCriteriaSteps` |
+| **Warning:** a flow over Connect Customer's action limit | `@aws-cdk/aws-connect-flow-builder-alpha:tooManyActions` |
+| **Warning:** an action no flow reaches | `@aws-cdk/aws-connect-flow-builder-alpha:unreachableAction` |
 
-The last two rows are the places the module checks a service rule directly. Whether a condition names its own
-subject, and whether `comparisonValue` is sent, are decided by this API rather than by the user's JSON, so the
-module checks that the combination it renders is one Connect Customer accepts. The size limits are checked because the service
-reports an oversized flow with an empty error message.
+The combined-condition row checks service rules directly: whether a condition names its own subject, and whether
+`comparisonValue` is sent, are decided by this API rather than by the user's JSON, so the module checks that the
+combination it renders is one Connect Customer accepts. The action limit is a warning because it is a current
+service limit, which the service reports with an empty error message when exceeded.
