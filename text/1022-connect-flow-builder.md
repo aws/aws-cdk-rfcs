@@ -2,7 +2,7 @@
 
 * **Original Author(s):**: @prettyp-amazon
 * **Tracking Issue**: #1022
-* **API Bar Raiser**: TBD
+* **API Bar Raiser**: @otaviomacedo
 
 Amazon Connect Customer contact flows and flow modules are defined by a JSON document in the Connect Customer flow
 language, which CDK users today must hand-write or export from the flow designer and pass to `CfnContactFlow` /
