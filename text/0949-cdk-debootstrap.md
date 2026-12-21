@@ -62,7 +62,8 @@ For each environment, the command:
    `aws cloudformation update-termination-protection --no-enable-termination-protection --stack-name <toolkit-stack-name>`
    (`CDKToolkit` by default).
    It also stops if another stack still imports one of the bootstrap stack's
-   exports, and tells you which stacks those are.
+   exports, and tells you which stacks those are; if that check itself fails,
+   it stops too.
 2. Looks for stacks in the account/region that were deployed using this
    bootstrap.
 3. Asks you to confirm.
@@ -110,14 +111,14 @@ The dependent stacks and trusted account lines only appear when they apply.
 | `--toolkit-stack-name` | The bootstrap stack to remove (default: `CDKToolkit`, or `toolkitStackName` in `cdk.json`). This is the only flag that selects the stack. |
 | `--qualifier` | Optional. Read from the stack when it exists; if given (or set as `@aws-cdk/core:bootstrapQualifier` in `cdk.json`) and it differs from the stack's qualifier, the command stops before deleting anything. Also used to find the leftover bucket on a re-run after the stack is gone. |
 | `--bootstrap-bucket-name` | Only used on a re-run after the stack is gone, to find the leftover bucket if it has a custom name |
-| `--profile` | AWS named profile to use |
+| `--profile` | AWS named profile to use (global flag) |
 
 Other `cdk bootstrap` flags not listed here, such as `--trust` or `--tags`, are
 ignored with `--destroy`.
 
 ##### Idempotency
 
-Safe to re-run; picks up where it stopped.
+Safe to re-run with the same options; picks up where it stopped.
 
 ##### Examples
 
@@ -165,10 +166,11 @@ clean up by hand in the right order.
 
 `cdk bootstrap --destroy` should be used when:
 
-- You are done using CDK in an account/region and want to remove all CDK
-  infrastructure
+- You are done using CDK in an account/region and want to remove its bootstrap
+  infrastructure (app stacks aren't removed; run `cdk destroy` on them first)
 - You need to remove an old bootstrap before re-bootstrapping with a different
-  qualifier, trust relationships, or permissions boundary
+  qualifier (trust relationships and permissions boundaries can be changed by
+  re-running `cdk bootstrap`)
 - You are recycling sandbox/workshop accounts among users and need to return
   them to a clean state
 - You need a clean-room environment for integration testing (0-to-100%
@@ -183,7 +185,7 @@ clean up by hand in the right order.
 [GitHub Issue #643](https://github.com/aws/aws-cdk-cli/issues/643) has been
 open since 2018 and was escalated to P1. Users who attempted manual teardown
 ended up with broken states - deleting the bucket without deleting the stack,
-or the stack without the bucket and would get locked out of their environment.
+or the stack without the bucket, and ended up in a broken deployment state.
 
 ### Why should we _not_ do this?
 
@@ -199,8 +201,8 @@ prompt.
 ### What is the technical solution (design) of this feature?
 
 **Command:** `--destroy` is a boolean flag on the existing `bootstrap` command.
-It reuses the bootstrap flags `--toolkit-stack-name`, `--qualifier`,
-`--bootstrap-bucket-name` and `--profile`, and uses base credentials like
+It reuses the bootstrap flags `--toolkit-stack-name`, `--qualifier` and
+`--bootstrap-bucket-name` and the global `--profile`, and uses base credentials like
 `cdk bootstrap` (the deploy role can't empty the bucket). The global
 `--role-arn`, which `cdk bootstrap` passes to CloudFormation as the service role
 for its deployment, is ignored in destroy mode; cleanup uses your normal
@@ -242,20 +244,25 @@ can't prompt for several at once.
    export in the stack outputs (in the default template, only
    `CdkBootstrap-<qualifier>-FileAssetKeyArn`); if any stack imports one, we
    stop and name the importing stacks, because CloudFormation would refuse the
-   stack delete after the assets were already gone.
-2. Check for dependent stacks: one paginated `DescribeStacks` call lists the
+   stack delete after the assets were already gone. When nothing imports an
+   export, CloudFormation returns a `ValidationError` ("Export ... is not
+   imported by any stack"); we treat exactly that error as no importers and
+   stop on any other error.
+2. Check for dependent stacks: a paginated `DescribeStacks` lists the
    stacks in the account/region, and we flag those whose `RoleARN` equals the
-   ARN of this bootstrap's `CloudFormationExecutionRole` resource, read from the
-   bootstrap stack with `ListStackResources`. Stacks deployed with
-   the modern synthesizer deploy through that role, so we don't need to scan
-   templates or parameters.
+   ARN of this bootstrap's `CloudFormationExecutionRole` resource.
+   `ListStackResources` returns the role's name, so we build the ARN as
+   `arn:<partition>:iam::<account>:role/<name>` (the template sets no role
+   path). Stacks deployed with the modern synthesizer deploy through that role,
+   so we don't need to scan templates or parameters.
 3. Prompt for confirmation with a new confirmation request whose default
    response is `false` (the existing `confirm` factory, which `cdk destroy`
    uses, defaults to `true`). `CliIoHost` prints `(y/n)` for every confirmation
-   today, so it is updated to print `(y/N)` when the default is `false`. `--yes`
-   still answers it.
+   today, so it is updated to print `(y/N)` when the default is `false`, and to
+   pass `{ default: 'n' }` to `promptly.confirm`, which otherwise re-prompts on
+   empty input. `--yes` still answers it.
 4. Empty the staging bucket and delete all images in the ECR repository.
-5. Delete the CloudFormation stack with the existing `destroyStack()`.
+5. Delete the CloudFormation stack and wait for the delete to finish.
 6. Delete the S3 bucket retained due to `DeletionPolicy: Retain`.
 
 **S3 versioned bucket emptying (step 4):** The staging bucket has versioning
@@ -266,12 +273,12 @@ delete markers, then `deleteObjects` with explicit version IDs in batches of
 1000. ECR images, including untagged ones, are listed with `listImages` and
 deleted with `batchDeleteImage` in batches of 100. The listing is done by the
 destroy code itself; it reuses only the batching of the garbage-collection
-helpers, which list current S3 versions only, delete by key, skip untagged
+helpers, which list current objects only (`listObjectsV2`), delete by key, skip untagged
 images and log errors. The command fails on request errors and on any
 `DeleteObjects` `Errors` or `BatchDeleteImage` `failures` entry.
 
-**Idempotency:** Each step checks current state, and `destroyStack()` is
-already a no-op for a missing stack. If the stack is already gone, we look for
+**Idempotency:** Each step checks current state, and the stack delete, like
+`destroyStack()`, is a no-op for a missing stack. If the stack is already gone, we look for
 the retained bucket under `--bootstrap-bucket-name` if given, otherwise
 `cdk-<qualifier>-assets-<account>-<region>` (qualifier from `--qualifier`,
 default `hnb659fds`). We only delete it if its `aws:cloudformation:stack-name`
@@ -327,9 +334,10 @@ longer applies, because the design doesn't use `--force`.
 1. **CLI wiring:** Add a `destroy` boolean option to the existing `bootstrap`
    command in `packages/aws-cdk/lib/cli/cli-config.ts` (not a new command), and
    regenerate the generated CLI files (`parse-command-line-arguments.ts`,
-   `user-input.ts`, `convert-to-user-input.ts`). In `cli.ts`, branch on it
-   before `determineBootstrapVersion()` and the `--show-template` branch, and
-   call a new `CdkToolkit.bootstrapDestroy()` in `cdk-toolkit.ts`. We don't
+   `user-input.ts`, `convert-to-user-input.ts`, `cli-type-registry.json`). In
+   `cli.ts`, branch on it before `determineBootstrapVersion()` and the
+   `--show-template` branch, and call a new `CdkToolkit.bootstrapDestroy()` in
+   `cdk-toolkit.ts`. We don't
    declare yargs `conflicts`: in the pinned yargs version, options with a
    default count as set, so a conflict would error on every run.
 2. **Implementation in toolkit-lib:** The CLI's bootstrap path doesn't go
@@ -338,7 +346,9 @@ longer applies, because the design doesn't use `--force`.
    dependency detection and idempotency live next to `Bootstrapper`, used by
    `CdkToolkit.bootstrapDestroy()` and by a separate public
    `Toolkit.bootstrapDestroy()`, which is separate from `bootstrap()` because
-   the options differ.
+   the options differ. The existing `destroyStack()` takes a
+   `CloudFormationStackArtifact`, so we factor a stack-name delete-and-wait out
+   of it.
 3. **Testing:** Integration tests for the happy path and for a re-run after a
    partial failure (including that the bucket's `aws:cloudformation:stack-name`
    tag survives stack deletion). Unit tests for the prompt contents and the
