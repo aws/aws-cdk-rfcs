@@ -29,7 +29,7 @@ future state of the libraries and to discover projects for contribution.
 [792](https://github.com/aws/aws-cdk-rfcs/issues/792)|[L2 Construct for AIOps](https://github.com/aws/aws-cdk-rfcs/blob/main/text/0792-aws-aiops-investigationgroup-l2.md)||👷 implementing
 [994](https://github.com/aws/aws-cdk-rfcs/issues/994)|[Structured Design Context in Synthesized Templates](https://github.com/aws/aws-cdk-rfcs/blob/main/text/0994-metadata-context.md)||👷 implementing
 [1014](https://github.com/aws/aws-cdk-rfcs/issues/1014)|[CloudWatch Omni L2 Constructs](https://github.com/aws/aws-cdk-rfcs/issues/1014)||⏰ final comments
-[949](https://github.com/aws/aws-cdk-rfcs/issues/949)|[CDK Debootstrap Command](https://github.com/aws/aws-cdk-rfcs/issues/949)||✍️ review
+[949](https://github.com/aws/aws-cdk-rfcs/issues/949)|[cdk bootstrap --destroy Command](https://github.com/aws/aws-cdk-rfcs/issues/949)||✍️ review
 <!--END_TABLE-->
 
 ## What is an RFC?
