@@ -59,7 +59,7 @@ For each environment, the command:
 1. Finds the bootstrap stack. If you don't have permission to read it, you get
    an error. If the stack has termination protection enabled, the command stops
    before deleting anything and asks you to disable it first with
-   `aws cloudformation update-termination-protection --no-enable-termination-protection --stack-name <toolkit-stack-name>`
+   `aws cloudformation update-termination-protection --no-enable-termination-protection --stack-name <toolkit-stack-name> --region <region>`
    (`CDKToolkit` by default).
    It also stops if another stack still imports one of the bootstrap stack's
    exports, and tells you which stacks those are; if that check itself fails,
@@ -67,8 +67,8 @@ For each environment, the command:
 2. Looks for stacks in the account/region that were deployed using this
    bootstrap.
 3. Asks you to confirm.
-4. Empties the staging bucket (every version of every file) and deletes all
-   images in the ECR repository.
+4. Empties the staging bucket (every version of every file) and deletes the
+   ECR repository along with its images.
 5. Deletes the bootstrap stack.
 6. Deletes the staging bucket, which CloudFormation keeps when the stack is
    deleted.
@@ -250,7 +250,8 @@ can't prompt for several at once.
    stop on any other error.
 2. Check for dependent stacks: a paginated `DescribeStacks` lists the
    stacks in the account/region, and we flag those whose `RoleARN` equals the
-   ARN of this bootstrap's `CloudFormationExecutionRole` resource.
+   ARN of this bootstrap's `CloudFormationExecutionRole` resource, leaving out
+   nested stacks (their root stack is already listed).
    `ListStackResources` returns the role's name, so we build the ARN as
    `arn:<partition>:iam::<account>:role/<name>` (the template sets no role
    path). Stacks deployed with the modern synthesizer deploy through that role,
@@ -261,7 +262,8 @@ can't prompt for several at once.
    today, so it is updated to print `(y/N)` when the default is `false`, and to
    pass `{ default: 'n' }` to `promptly.confirm`, which otherwise re-prompts on
    empty input. `--yes` still answers it.
-4. Empty the staging bucket and delete all images in the ECR repository.
+4. Empty the staging bucket and delete the ECR repository with
+   `DeleteRepository` and `force: true`, which removes its images too.
 5. Delete the CloudFormation stack and wait for the delete to finish.
 6. Delete the S3 bucket retained due to `DeletionPolicy: Retain`.
 
@@ -270,12 +272,13 @@ enabled. Running `deleteObjects` on current versions is insufficient because
 every version of every object and all delete markers must be deleted. This
 implementation calls `listObjectVersions` to enumerate all version IDs and
 delete markers, then `deleteObjects` with explicit version IDs in batches of
-1000. ECR images, including untagged ones, are listed with `listImages` and
-deleted with `batchDeleteImage` in batches of 100. The listing is done by the
-destroy code itself; it reuses only the batching of the garbage-collection
-helpers, which list current objects only (`listObjectsV2`), delete by key, skip untagged
-images and log errors. The command fails on request errors and on any
-`DeleteObjects` `Errors` or `BatchDeleteImage` `failures` entry.
+1000. The listing is done by the destroy code itself; it reuses only the
+batching of the garbage-collection helpers, which list current objects only
+(`listObjectsV2`), delete by key, skip untagged images and log errors. The
+command fails on request errors and on any `DeleteObjects` `Errors` entry. The
+ECR repository is deleted with `force: true` rather than emptied with
+`BatchDeleteImage`, because that fails on images still referenced by an image
+index (`ImageReferencedByManifestList`), and CDK repositories contain those.
 
 **Idempotency:** Each step checks current state, and the stack delete, like
 `destroyStack()`, is a no-op for a missing stack. If the stack is already gone, we look for
