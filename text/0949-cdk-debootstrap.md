@@ -66,12 +66,12 @@ For each environment, the command:
    it stops too.
 2. Looks for stacks in the account/region that were deployed using this
    bootstrap.
-3. Asks you to confirm.
-4. Empties the staging bucket (every version of every file) and deletes the
-   ECR repository along with its images.
-5. Deletes the bootstrap stack.
-6. Deletes the staging bucket, which CloudFormation keeps when the stack is
-   deleted.
+3. Shows you what will be deleted and what depends on it, and asks you to
+   confirm (see Confirmation prompt).
+4. Empties the staging bucket (every version of every file) and deletes it.
+5. Deletes the ECR repository along with its images.
+6. Deletes the bootstrap stack. This comes last, so if the command is
+   interrupted, the stack is still there and a re-run picks up where it stopped.
 
 Stacks deployed with this bootstrap may no longer be deployable or destroyable
 through CDK until you bootstrap again, so run `cdk destroy` on any you no longer
@@ -83,14 +83,14 @@ You are asked once per environment, and the default answer is no:
 
 ```
 You are about to destroy the CDK bootstrap stack in:
-  Account : 123456789012
-  Region  : us-east-1
-  Stack   : CDKToolkit (qualifier: hnb659fds)
+  Account   : 123456789012
+  Region    : us-east-1
+  Stack     : CDKToolkit
+  Qualifier : hnb659fds
 
-⚠️  The following stacks use this bootstrap and may no longer be deployable or destroyable through CDK until you bootstrap again:
+⚠️  The following stacks use this bootstrap. If you no longer need them, answer N and run 'cdk destroy' on them first; once the bootstrap is gone, they may no longer be deployable or destroyable through CDK until you bootstrap again:
   - MyAppStack
   - MyOtherStack
-
 ⚠️  Trusted accounts 111111111111, 222222222222 will no longer be able to deploy into this environment.
 ⚠️  Lookup-trusted account 333333333333 will no longer be able to look up values in this environment.
 
@@ -100,8 +100,9 @@ The bootstrap stack can be re-created with `cdk bootstrap`, but stored assets ca
 Are you sure you want to proceed? (y/N):
 ```
 
-The dependent stacks and trusted account lines only appear when they apply.
-`--yes` skips the prompt, for example in CI.
+The `Qualifier` row appears only when the stack has a qualifier, and each ⚠️
+warning appears only when it applies. `--yes` skips the prompt, for example in
+CI.
 
 ##### Flags
 
@@ -109,8 +110,7 @@ The dependent stacks and trusted account lines only appear when they apply.
 | --- | --- |
 | `--yes` | Skip the confirmation prompt (global flag) |
 | `--toolkit-stack-name` | The bootstrap stack to remove (default: `CDKToolkit`, or `toolkitStackName` in `cdk.json`). This is the only flag that selects the stack. |
-| `--qualifier` | Optional. Read from the stack when it exists; if given (or set as `@aws-cdk/core:bootstrapQualifier` in `cdk.json`) and it differs from the stack's qualifier, the command stops before deleting anything. Also used to find the leftover bucket on a re-run after the stack is gone. |
-| `--bootstrap-bucket-name` | Only used on a re-run after the stack is gone, to find the leftover bucket if it has a custom name |
+| `--qualifier` | Optional. The qualifier is read from the stack; if you also pass one (or set `@aws-cdk/core:bootstrapQualifier` in `cdk.json`) and it differs from the stack's, the command stops before deleting anything. |
 | `--profile` | AWS named profile to use (global flag) |
 
 Other `cdk bootstrap` flags not listed here, such as `--trust` or `--tags`, are
@@ -118,7 +118,7 @@ ignored with `--destroy`.
 
 ##### Idempotency
 
-Safe to re-run with the same options; picks up where it stopped.
+Safe to re-run; picks up where it stopped.
 
 ##### Examples
 
@@ -149,7 +149,7 @@ $ cdk bootstrap --destroy aws://123456789012/us-east-1 --qualifier myqualifier -
 ---
 
 ```
-[ ] Signed-off by API Bar Raiser @xxxxx
+[x] Signed-off by API Bar Raiser @rix0rrr
 ```
 
 ## Public FAQ
@@ -201,12 +201,11 @@ prompt.
 ### What is the technical solution (design) of this feature?
 
 **Command:** `--destroy` is a boolean flag on the existing `bootstrap` command.
-It reuses the bootstrap flags `--toolkit-stack-name`, `--qualifier` and
-`--bootstrap-bucket-name` and the global `--profile`, and uses base credentials like
-`cdk bootstrap` (the deploy role can't empty the bucket). The global
-`--role-arn`, which `cdk bootstrap` passes to CloudFormation as the service role
-for its deployment, is ignored in destroy mode; cleanup uses your normal
-credentials.
+It reuses the bootstrap flags `--toolkit-stack-name` and `--qualifier` and the
+global `--profile`, and uses base credentials like `cdk bootstrap` (the deploy
+role can't empty the bucket). The global `--role-arn`, which `cdk bootstrap`
+passes to CloudFormation as the service role for its deployment, is ignored in
+destroy mode; cleanup uses your normal credentials.
 
 **Environment selection:** `cdk bootstrap --destroy` uses the same environment
 selection behavior as `cdk bootstrap`:
@@ -262,10 +261,15 @@ can't prompt for several at once.
    today, so it is updated to print `(y/N)` when the default is `false`, and to
    pass `{ default: 'n' }` to `promptly.confirm`, which otherwise re-prompts on
    empty input. `--yes` still answers it.
-4. Empty the staging bucket and delete the ECR repository with
-   `DeleteRepository` and `force: true`, which removes its images too.
-5. Delete the CloudFormation stack and wait for the delete to finish.
-6. Delete the S3 bucket retained due to `DeletionPolicy: Retain`.
+4. Empty the staging bucket and delete it. We delete it ourselves because the
+   template gives it `DeletionPolicy: Retain`, so CloudFormation would leave it
+   behind when the stack is deleted.
+5. Delete the ECR repository with `DeleteRepository` and `force: true`, which
+   removes its images too. CloudFormation can't delete it while it still has
+   images, because the template doesn't set `EmptyOnDelete`.
+6. Delete the CloudFormation stack and wait for the delete to finish. Deleting
+   it last means an interrupted run always leaves the stack in place, so a
+   re-run can still read the bucket and repository names from its outputs.
 
 **S3 versioned bucket emptying (step 4):** The staging bucket has versioning
 enabled. Running `deleteObjects` on current versions is insufficient because
@@ -280,13 +284,12 @@ ECR repository is deleted with `force: true` rather than emptied with
 `BatchDeleteImage`, because that fails on images still referenced by an image
 index (`ImageReferencedByManifestList`), and CDK repositories contain those.
 
-**Idempotency:** Each step checks current state, and the stack delete, like
-`destroyStack()`, is a no-op for a missing stack. If the stack is already gone, we look for
-the retained bucket under `--bootstrap-bucket-name` if given, otherwise
-`cdk-<qualifier>-assets-<account>-<region>` (qualifier from `--qualifier`,
-default `hnb659fds`). We only delete it if its `aws:cloudformation:stack-name`
-tag matches the toolkit stack name, so a mistyped stack name can't wipe another
-bootstrap's bucket; otherwise we print the bucket name and leave it.
+**Idempotency:** Each step is a no-op when its resource is already gone
+(`NoSuchBucket` for the bucket, `RepositoryNotFoundException` for the
+repository, and, like `destroyStack()`, a missing stack). The stack is deleted
+last, so a re-run after a partial failure still finds it and reads the bucket
+and repository names from it. If the stack doesn't exist, there is nothing to
+destroy and the command says so.
 
 **Prompt:** Earlier drafts had two sequential prompts: a dependency warning and
 a final confirmation. Two prompts in a row mostly teach users to answer "y"
@@ -353,8 +356,8 @@ longer applies, because the design doesn't use `--force`.
    `CloudFormationStackArtifact`, so we factor a stack-name delete-and-wait out
    of it.
 3. **Testing:** Integration tests for the happy path and for a re-run after a
-   partial failure (including that the bucket's `aws:cloudformation:stack-name`
-   tag survives stack deletion). Unit tests for the prompt contents and the
+   partial failure (including that the stack delete succeeds after the bucket
+   and repository are already gone). Unit tests for the prompt contents and the
    dependency detection.
 4. **Documentation:** Add `cdk bootstrap --destroy` to the bootstrap section of
    the README.
@@ -365,6 +368,10 @@ longer applies, because the design doesn't use `--force`.
   requires explicit environment arguments. Whether to support discovering
   bootstrapped environments outside of an app context - by scanning configured
   regions, for example - is a future consideration.
+- **Buckets orphaned by a manual stack delete:** If someone deleted the
+  bootstrap stack by hand, its retained bucket is left behind and the command
+  reports that there is nothing to destroy. Cleaning up such a bucket could be
+  added later.
 
 ## Appendix
 
