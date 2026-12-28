@@ -220,12 +220,12 @@
 [929](https://github.com/aws/aws-cdk-rfcs/issues/929)|[AWS S3Files L2 Constructs](https://github.com/aws/aws-cdk-rfcs/blob/main/text/0929-s3files-l2-constructs.md)||❓unknown
 [935](https://github.com/aws/aws-cdk-rfcs/issues/935)|[Ruby Language Support](https://github.com/aws/aws-cdk-rfcs/issues/935)||💡 proposed
 [943](https://github.com/aws/aws-cdk-rfcs/issues/943)|[L2 Construct for AWS Elemental Inference](https://github.com/aws/aws-cdk-rfcs/blob/main/text/0943-aws-elemental-inference-l2.md)||💡 proposed
-[949](https://github.com/aws/aws-cdk-rfcs/issues/949)|[cdk bootstrap --destroy Command](https://github.com/aws/aws-cdk-rfcs/issues/949)||✍️ review
+[949](https://github.com/aws/aws-cdk-rfcs/issues/949)|[cdk bootstrap --destroy](https://github.com/aws/aws-cdk-rfcs/blob/main/text/0949-cdk-debootstrap.md)||✍️ review
 [960](https://github.com/aws/aws-cdk-rfcs/issues/960)|[Log Alarm L2 Construct](https://github.com/aws/aws-cdk-rfcs/blob/main/text/0960-logalarm-l2.md)||❓unknown
 [994](https://github.com/aws/aws-cdk-rfcs/issues/994)|[Structured Design Context in Synthesized Templates](https://github.com/aws/aws-cdk-rfcs/blob/main/text/0994-metadata-context.md)||👷 implementing
 [1001](https://github.com/aws/aws-cdk-rfcs/issues/1001)|[CloudWatch View L2 Construct](https://github.com/aws/aws-cdk-rfcs/issues/1001)||❓unknown
 [1005](https://github.com/aws/aws-cdk-rfcs/issues/1005)|[A lightweight plugin system for jsii language targets](https://github.com/aws/aws-cdk-rfcs/issues/1005)||💡 proposed
-[1014](https://github.com/aws/aws-cdk-rfcs/issues/1014)|[CloudWatch Omni L2 Constructs](https://github.com/aws/aws-cdk-rfcs/issues/1014)||⏰ final comments
+[1014](https://github.com/aws/aws-cdk-rfcs/issues/1014)|[CloudWatch Omni L2 Constructs](https://github.com/aws/aws-cdk-rfcs/blob/main/text/1014-cloudwatch-omni-l2.md)||✅ done
 [1018](https://github.com/aws/aws-cdk-rfcs/issues/1018)|[OAuth and IAM authentication for self-managed Kafka event sources](https://github.com/aws/aws-cdk-rfcs/issues/1018)||💡 proposed
 [1022](https://github.com/aws/aws-cdk-rfcs/issues/1022)|[Amazon Connect flow builder: typed constructs for contact flow and flow module content](https://github.com/aws/aws-cdk-rfcs/issues/1022)||❓unknown
 [1026](https://github.com/aws/aws-cdk-rfcs/issues/1026)|[Connect Customer - L2 Constructs](https://github.com/aws/aws-cdk-rfcs/issues/1026)||💡 proposed
