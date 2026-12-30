@@ -42,7 +42,7 @@ declare const instance: connect.CfnInstance;
 const end = new connectflows.DisconnectParticipant(this, 'End');
 
 const greeting = new connectflows.MessageParticipant(this, 'Greeting', {
-  text: connectflows.ParameterValue.fromString('Thanks for calling.'),
+  message: connectflows.Message.text(connectflows.ParameterValue.fromString('Thanks for calling.')),
 });
 greeting.next(end);
 
@@ -106,7 +106,7 @@ flow and has no transitions. Every other action continues the flow and needs a d
 const end = new connectflows.DisconnectParticipant(this, 'End');
 
 const message = new connectflows.MessageParticipant(this, 'Message', {
-  text: connectflows.ParameterValue.fromString('Please hold.'),
+  message: connectflows.Message.text(connectflows.ParameterValue.fromString('Please hold.')),
 });
 message.next(end);
 ```
@@ -120,7 +120,7 @@ flow built in the flow designer, or for an action you refer to in log queries or
 ```ts
 new connectflows.MessageParticipant(this, 'Greeting', {
   identifier: 'Greeting-Main',
-  text: connectflows.ParameterValue.fromString('Thanks for calling.'),
+  message: connectflows.Message.text(connectflows.ParameterValue.fromString('Thanks for calling.')),
 });
 ```
 
@@ -134,7 +134,7 @@ declare const end: connectflows.DisconnectParticipant;
 declare const apology: connectflows.MessageParticipant;
 
 const greeting = new connectflows.MessageParticipant(this, 'Greeting', {
-  text: connectflows.ParameterValue.fromString('Thanks for calling.'),
+  message: connectflows.Message.text(connectflows.ParameterValue.fromString('Thanks for calling.')),
 });
 greeting.next(end);
 greeting.addErrorTransition(connectflows.ActionErrorType.NO_MATCHING_ERROR, apology);
@@ -155,7 +155,7 @@ that Connect Customer resolves while the contact is in the flow:
 declare const end: connectflows.DisconnectParticipant;
 
 const greeting = new connectflows.MessageParticipant(this, 'Greeting', {
-  text: connectflows.ParameterValue.fromString('Hello $.Attributes.firstName, welcome back.'),
+  message: connectflows.Message.text(connectflows.ParameterValue.fromString('Hello $.Attributes.firstName, welcome back.')),
 });
 greeting.next(end);
 ```
@@ -222,6 +222,22 @@ check.when(connectflows.Condition.and(
   connectflows.Condition.isEqualTo('gold', tier),
   connectflows.Condition.numberGreaterThan(18, age),
 ), priority);
+check.next(end);
+```
+
+To test whether a value is set, or whether a map has a key, use
+`Condition.exists` and `Condition.keyExists`. Combined with `and` or `or`, each
+names the value it tests; on their own, they test `comparisonValue`:
+
+```ts
+declare const end: connectflows.DisconnectParticipant;
+declare const member: connectflows.MessageParticipant;
+
+const check = new connectflows.Compare(this, 'CheckMember');
+check.when(connectflows.Condition.and(
+  connectflows.Condition.exists(connectflows.ParameterValue.fromJsonPath('$.Attributes.loyaltyId')),
+  connectflows.Condition.keyExists('vip', connectflows.ParameterValue.fromJsonPath('$.Attributes.preferences')),
+), member);
 check.next(end);
 ```
 
@@ -483,15 +499,19 @@ No. This is a new module and changes no existing API.
 1. RFC review and API bar raiser sign-off.
 2. One pull request adding the module as `-alpha`, with unit tests, integration tests by feature area and the
    README.
-3. Gather feedback during the alpha, then stabilize.
+3. Gather feedback during the alpha. Before the module is stabilized, add the minimal resource-level surface CDK
+   requires: L2s or Mixins for `AWS::Connect::ContactFlow` and `AWS::Connect::ContactFlowModule`, for example the
+   Mixin listed in the open issues. Which one will be decided with the CDK team based on alpha feedback.
 
 The Amazon Connect team owns the module. When the flow language changes, the team updates the module to
 match: new actions and parameters, and changes to existing ones.
 
 ### Are there any open issues that need to be addressed later?
 
-- **External invocation of modules** (`ExternalInvocationConfiguration`). Available through the L1 today.
-- **`Exists` and `KeyExists` conditions** inside combined conditions.
+- **Typed flow module inputs and outputs.** `ExternalInvocationConfiguration`, which lets a module be invoked as a
+  tool, is a property of `CfnContactFlowModule` and is set there today. What the content builder doesn't model yet is
+  what such a module usually needs from its content: typed inputs, outputs and custom result branches. These can be
+  added later as an optional argument to `FlowContent.forModule` without breaking the API.
 - **Resource L2s**, if users ask for them.
 - **Generating the parameter layer** of the action classes from the service's internal model of the flow language,
   through a published schema or code generated on the Amazon side, to keep parameter names and shapes in step with
@@ -532,7 +552,7 @@ Every check the module makes, by error code. Anything not listed is left to Conn
 
 | Category | Checks |
 | --- | --- |
-| A builder call would overwrite an earlier one | `ActionAlreadyHasNext`, `DuplicateActionIdentifier`, `DuplicateErrorTransition`, `DuplicateLoopBranch`, `DuplicateMessageInterruption`, `DuplicateOptedOutBranch`, `DuplicateOutboundCallStatusBranch`, `DuplicateSegmentMembershipBranch`, `DuplicateVoiceIdBranch`, `DuplicateFlowModuleTransition`, `DuplicateContactEventHook`, `WaitForMultipleEvents` |
+| A builder call would overwrite an earlier one | `ActionAlreadyHasNext`, `DuplicateActionIdentifier`, `DuplicateErrorTransition`, `DuplicateLoopBranch`, `DuplicateMessageInterruption`, `DuplicateOptedOutBranch`, `DuplicateOutboundCallStatusBranch`, `DuplicateSegmentMembershipBranch`, `DuplicateVoiceIdBranch`, `DuplicateFlowModuleTransition`, `DuplicateContactEventHook`, `DuplicateBranch`, `WaitForMultipleEvents` |
 | A transition the action needs is missing | `ActionMissingNext`, `LoopMissingBranch`, `AuthenticateParticipantMissingBranch`, `OutboundCallStatusMissingBranch`, `SegmentMembershipMissingBranch`, `VoiceIdMissingBranch`, `CompareWithoutConditions`, `CheckMetricDataWithoutConditions`, `InvokeFlowModuleWithoutTransitions`, `EmptyFlowModuleTransitionName` |
 | A reference that would be read as literal text | `InvalidJsonPath`, `ConditionSubjectNotJsonPath` |
 | A reference in the wrong unit | `DurationUnitMismatch` |
